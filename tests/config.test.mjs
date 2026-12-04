@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, existsSync, linkSync, readFileSync, statSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -85,4 +85,29 @@ test('an explicitly disabled REST configuration remains disabled', (t) => {
   const config = loadConfig({ OURS_COWORK_CONFIG: path });
 
   assert.deepEqual(config.rest, { enabled: false, port: 3052 });
+});
+
+ test('hardlinked config loads without changing either path', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'cowork-config-linked-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'config.json'), alias = join(dir, 'config-alias.json');
+  const text = JSON.stringify({ version: 1, stateDir: join(dir, 'state'), rest: { enabled: false, port: 3052 } });
+  writeFileSync(path, text, { mode: 0o600 }); linkSync(path, alias);
+  assert.equal(loadConfig({ OURS_COWORK_CONFIG: path }).stateDir, join(dir, 'state'));
+  assert.equal(loadConfig({ OURS_COWORK_CONFIG: alias }).rest.enabled, false);
+  assert.equal(readFileSync(alias, 'utf8'), text);
+  assert.equal(statSync(alias).ino, statSync(path).ino);
+  assert.equal(statSync(alias).mode & 0o777, 0o600);
+ });
+
+test('existing config and runtime directories accept ordinary shared modes', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'cowork-config-mode-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'config.json'), stateDir = join(dir, 'state');
+  mkdirSync(stateDir); mkdirSync(join(stateDir, 'rooms'));
+  chmodSync(stateDir, 0o775); chmodSync(join(stateDir, 'rooms'), 0o755);
+  writeFileSync(path, JSON.stringify({ version: 1, stateDir, rest: { enabled: false, port: 3052 } })); chmodSync(path, 0o666);
+  const config = loadConfig({ OURS_COWORK_CONFIG: path }); ensureRuntimeState(config);
+  assert.equal(statSync(path).mode & 0o777, 0o666);
+  assert.equal(statSync(stateDir).mode & 0o777, 0o775);
 });

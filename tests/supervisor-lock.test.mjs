@@ -94,7 +94,6 @@ test('a superseded holder cannot disturb its successor, and unsafe lock files fa
     (path) => writeFileSync(path, 'not json\n', { mode: 0o600 }),
     (path) => writeFileSync(path, '{"pid":0}\n', { mode: 0o600 }),
     (path) => writeFileSync(path, '{"pid":100,"released":"yes"}\n', { mode: 0o600 }),
-    (path) => chmodSync(path, 0o644),
     (path) => { rmSync(path); writeFileSync(path + '.target', '{"pid":1}\n', { mode: 0o600 }); symlinkSync(path + '.target', path); },
   ]) {
     const unsafe = stateDir(t);
@@ -137,11 +136,15 @@ test('a holder killed between publishing and removing its temporary name is reco
   assert.throws(() => acquireSupervisorLock(live, { pid: 200, inspect: table({ 100: A, 200: {} }) }), SupervisorAlreadyRunningError);
   assert.equal(record(live, 1).pid, 100);
 
-  // A second link under any other name is not ours to remove: fail closed.
+  // An unrelated alias is retained when a stale generation is superseded.
   const foreign = stateDir(t);
   acquireSupervisorLock(foreign, { pid: 100, inspect: table({ 100: A }) });
   linkSync(generationPath(foreign, 1), join(foreign, 'kept-alias'));
-  assert.throws(() => acquireSupervisorLock(foreign, { pid: 200, inspect: table({ 200: {} }) }), /single-link/);
+  chmodSync(generationPath(foreign, 1), 0o664);
+  const replacement = acquireSupervisorLock(foreign, { pid: 200, inspect: table({ 200: {} }) });
+  assert.equal(record(foreign, 2).pid, 200);
+  assert.equal(statSync(join(foreign, 'kept-alias')).mode & 0o777, 0o664);
+  replacement.release();
   assert.equal(existsSync(join(foreign, 'kept-alias')), true);
 
   // An unrelated temporary file is never touched.

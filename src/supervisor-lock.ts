@@ -246,9 +246,8 @@ export function inspectProcess(pid: number, probe: ProcessProbe = {}): Superviso
 
 function readHolder(fs: typeof nodeFs, path: string): SupervisorIncarnation & { released?: boolean } {
   const stat = fs.lstatSync(path);
-  if (stat.isSymbolicLink() || !stat.isFile() || stat.nlink !== 1 || (stat.mode & 0o777) !== FILE_MODE || stat.size > 1024
-    || (typeof process.getuid === 'function' && stat.uid !== process.getuid())) {
-    throw new Error('supervisor lock must be a private 0600 single-link regular file');
+  if (stat.isSymbolicLink() || !stat.isFile() || stat.size > 1024) {
+    throw new Error('supervisor lock must be a regular file');
   }
   let value: SupervisorIncarnation & { released?: boolean };
   const fd = fs.openSync(path, nodeFs.constants.O_RDONLY | NO_FOLLOW);

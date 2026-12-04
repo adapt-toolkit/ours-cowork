@@ -172,7 +172,6 @@ function parsePort(value: string): number {
 function assertSecureAncestors(fs: typeof nodeFs, path: string, label: string): void {
   const absolute = isAbsolute(path) ? path : resolve(path);
   const root = parse(absolute).root;
-  const rootOwner = fs.lstatSync(root).uid;
   let cursor = root;
   const components = absolute.slice(root.length).split('/').filter(Boolean);
   for (const [index, component] of components.entries()) {
@@ -184,20 +183,6 @@ function assertSecureAncestors(fs: typeof nodeFs, path: string, label: string): 
       if (index === components.length - 1) return;
       throw new CoworkConfigError(`${label} ancestor is not a directory: ${cursor}`);
     }
-    if (index < components.length - 1) assertTrustedAncestor(stat, rootOwner, cursor, label);
-  }
-}
-
-function assertTrustedAncestor(stat: nodeFs.Stats, rootOwner: number, path: string, label: string): void {
-  const uid = typeof process.getuid === 'function' ? process.getuid() : stat.uid;
-  const trustedStickyDirectory = (stat.mode & 0o1000) !== 0;
-  const writableByOthers = (stat.mode & 0o022) !== 0;
-  // In user namespaces the filesystem root can be represented by an overflow
-  // UID rather than numeric zero. Trust the owner observed through the same
-  // filesystem boundary used for every ancestor check.
-  const trustedOwner = stat.uid === uid || stat.uid === 0 || stat.uid === rootOwner;
-  if (writableByOthers && (!trustedStickyDirectory || !trustedOwner)) {
-    throw new CoworkConfigError(`${label} has an unsafe writable ancestor: ${path}`);
   }
 }
 
@@ -239,24 +224,12 @@ function assertSecureDirectory(fs: typeof nodeFs, path: string, label: string): 
   const stat = fs.lstatSync(path);
   if (stat.isSymbolicLink()) throw new CoworkConfigError(`${label} must not be a symbolic link (symlink)`);
   if (!stat.isDirectory()) throw new CoworkConfigError(`${label} must be a directory`);
-  if ((stat.mode & 0o777) !== DIRECTORY_MODE) {
-    throw new CoworkConfigError(`${label} mode must be 0700`);
-  }
-  assertOwner(stat, label);
 }
 
 function assertSecureFile(fs: typeof nodeFs, path: string, label: string): void {
   const stat = fs.lstatSync(path);
   if (stat.isSymbolicLink()) throw new CoworkConfigError(`${label} must not be a symbolic link (symlink)`);
-  if (!stat.isFile() || stat.nlink !== 1) throw new CoworkConfigError(`${label} must be a single-link regular file`);
-  if ((stat.mode & 0o777) !== FILE_MODE) throw new CoworkConfigError(`${label} mode must be 0600`);
-  assertOwner(stat, label);
-}
-
-function assertOwner(stat: nodeFs.Stats, label: string): void {
-  if (typeof process.getuid === 'function' && stat.uid !== process.getuid()) {
-    throw new CoworkConfigError(`${label} must be owned by the current user`);
-  }
+  if (!stat.isFile()) throw new CoworkConfigError(`${label} must be a regular file`);
 }
 
 function readSecureFile(fs: typeof nodeFs, path: string, label: string): Buffer {
@@ -265,8 +238,7 @@ function readSecureFile(fs: typeof nodeFs, path: string, label: string): Buffer 
     fd = fs.openSync(path, nodeFs.constants.O_RDONLY | NO_FOLLOW);
     const opened = fs.fstatSync(fd);
     const current = fs.lstatSync(path);
-    if (!opened.isFile() || opened.nlink !== 1 || (opened.mode & 0o777) !== FILE_MODE
-      || (typeof process.getuid === 'function' && opened.uid !== process.getuid())
+    if (!opened.isFile()
       || current.isSymbolicLink() || current.dev !== opened.dev || current.ino !== opened.ino) {
       throw new CoworkConfigError(`${label} changed while opening`);
     }

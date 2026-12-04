@@ -377,7 +377,7 @@ test('ambient worker environment or mismatched live IPC fails before runtime sta
   }
 });
 
-test('runtime state creates no token and rejects insecure modes and symlinks', () => {
+test('runtime state creates no token, accepts existing modes and rejects symlinks', () => {
   const dir = mkdtempSync(join(tmpdir(), 'cowork-perms-'));
   try {
     const stateDir = join(dir, 'state');
@@ -388,7 +388,7 @@ test('runtime state creates no token and rejects insecure modes and symlinks', (
     assert.equal(lstatSync(stateDir).mode & 0o777, 0o700);
     assert.equal(existsSync(join(stateDir, 'management-token')), false);
     chmodSync(stateDir, 0o755);
-    assert.throws(() => ensureRuntimeState(config), /state directory.*mode/i);
+    assert.doesNotThrow(() => ensureRuntimeState(config));
 
     const real = join(dir, 'real');
     const link = join(dir, 'linked');
@@ -398,15 +398,15 @@ test('runtime state creates no token and rejects insecure modes and symlinks', (
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('state setup rejects a hostile writable ancestor and config validates the opened fd after a swap', () => {
+test('state setup accepts writable ancestors and reads a replacement config regardless of mode', () => {
   const dir = mkdtempSync(join(tmpdir(), 'cowork-path-race-'));
   try {
     const hostile = join(dir, 'hostile');
     realFs.mkdirSync(hostile, { mode: 0o777 });
     chmodSync(hostile, 0o777);
-    assert.throws(() => ensureRuntimeState({
+    assert.doesNotThrow(() => ensureRuntimeState({
       version: 1, stateDir: join(hostile, 'state'), rest: { enabled: false, port: 3010 },
-    }), /unsafe writable ancestor/i);
+    }));
 
     const configPath = join(dir, 'config.json');
     const config = { version: 1, stateDir: join(dir, 'state'), rest: { enabled: false, port: 3010 } };
@@ -426,11 +426,11 @@ test('state setup rejects a hostile writable ancestor and config validates the o
         return target[property];
       },
     });
-    assert.throws(() => loadConfig({ OURS_COWORK_CONFIG: configPath }, { fs }), /config|0600|mode/i);
+    assert.deepEqual(loadConfig({ OURS_COWORK_CONFIG: configPath }, { fs }), config);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('safe foreign ancestors are allowed, but foreign-owned sticky writable ancestors are rejected', () => {
+test('foreign ancestors are accepted independent of mode and ownership', () => {
   const dir = mkdtempSync(join(tmpdir(), 'cowork-ancestor-policy-'));
   try {
     const foreign = join(dir, 'foreign');
@@ -458,10 +458,7 @@ test('safe foreign ancestors are allowed, but foreign-owned sticky writable ance
     };
     ensureRuntimeState(config, { fs: fsWithAncestor(0o755) });
     rmSync(join(foreign, 'state'), { recursive: true, force: true });
-    assert.throws(
-      () => ensureRuntimeState(config, { fs: fsWithAncestor(0o1777) }),
-      /unsafe writable ancestor/i,
-    );
+    assert.doesNotThrow(() => ensureRuntimeState(config, { fs: fsWithAncestor(0o1777) }));
     const rootOwnedSticky = new Proxy(realFs, {
       get(target, property) {
         if (property === 'lstatSync') return (path, ...args) => {

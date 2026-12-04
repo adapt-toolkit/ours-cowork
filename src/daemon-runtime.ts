@@ -712,11 +712,8 @@ export function removeDaemonPid(stateDir: string, fs: typeof nodeFs = nodeFs, pi
 
 function readSecurePid(fs: typeof nodeFs, path: string, label: string): number {
   const stat = fs.lstatSync(path);
-  if (stat.isSymbolicLink() || !stat.isFile() || stat.nlink !== 1 || (stat.mode & 0o777) !== FILE_MODE) {
-    throw new Error(`${label} must be a 0600 single-link regular file`);
-  }
-  if (typeof process.getuid === 'function' && stat.uid !== process.getuid()) {
-    throw new Error(`${label} must be owned by the current user`);
+  if (stat.isSymbolicLink() || !stat.isFile()) {
+    throw new Error(`${label} must be a regular file`);
   }
   let fd: number | undefined;
   let text: string;

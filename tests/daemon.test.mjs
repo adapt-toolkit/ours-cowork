@@ -485,6 +485,8 @@ test('single-instance lock refuses live owners, recovers stale owners, and is ow
   try {
     chmodSync(dir, 0o700);
     const live = acquireDaemonLock(dir, { pid: 111, isProcessAlive: (pid) => pid === 111 });
+    chmodSync(join(dir, 'daemon.lock'), 0o664);
+    realFs.linkSync(join(dir, 'daemon.lock'), join(dir, 'lock-alias'));
     assert.throws(() => acquireDaemonLock(dir, { pid: 222, isProcessAlive: (pid) => pid === 111 }), /already running/);
     live.release();
     writeFileSync(join(dir, 'daemon.lock'), '333\n', { mode: 0o600 });

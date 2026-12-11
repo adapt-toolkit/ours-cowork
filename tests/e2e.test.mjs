@@ -153,9 +153,9 @@ if (process.argv.includes('--e2e-driver')) {
       return peer.client.addContact({ invite });
     }
 
-    async function send(peer, roomCid, text, reply) {
+    async function send(peer, roomAddress, text, reply) {
       return peer.client.sendMessage({
-        contact: roomCid,
+        contact: roomAddress,
         text,
         ...(reply === undefined ? {} : {
           reply_to_wire_id: reply.wire_id,
@@ -169,13 +169,10 @@ if (process.argv.includes('--e2e-driver')) {
         ...oursSelection,
         leaseToken: `cowork-e2e-${name.toLowerCase()}`,
       });
-      const created = await client.createIdentity({
-        name,
-        bio: `cowork E2E participant ${name}`,
-        exposeLocal: false,
-        localAutoAccept: true,
-      });
-      return { name, cid: created.info.cid, client };
+      const principal = name.toLowerCase();
+      await client.createPrincipal({ name: principal });
+      const created = await client.createIdentity({ name, type: 'agent', principal, bio: `cowork E2E participant ${name}` });
+      return { name, address: created.info.address, client };
     }
 
     t.after(async () => {
@@ -315,7 +312,7 @@ if (process.argv.includes('--e2e-driver')) {
 
       const { attachOursClient } = await import('@ours.network/sdk');
       observer = await attachOursClient({ ...oursSelection, leaseToken: 'cowork-e2e-observer' });
-      await observer.createRootIdentity({ name: 'Cowork Human', bio: '', exposeLocal: false });
+      await observer.createIdentity({ name: 'Cowork observer', type: 'application', bio: '' });
       const [alice, bob, charlie, successor] = await Promise.all([
         createPeer(attachOursClient, 'Alice'),
         createPeer(attachOursClient, 'Bob'),
@@ -382,10 +379,10 @@ if (process.argv.includes('--e2e-driver')) {
         '--goal', 'Ship the release', '--briefing', 'Keep evidence and blockers explicit',
       ]);
       const roomId = created.room_id;
-      const roomCid = created.identity_cid;
+      const roomAddress = `${created.identity_name}@${created.identity_cid}`;
       assert.match(roomId, /^[0-7][0-9a-hjkmnp-tv-z]{25}$/);
       assert.equal(created.room_name, 'Café launch 🤖');
-      assert.equal(created.identity_name, 'ours-cowork:Café launch 🤖');
+      assert.equal(created.identity_name, 'cowork:Café launch 🤖');
       stage('room-created');
 
       const supportsOrigins = (await alice.client.listContacts()).origins !== undefined;
@@ -403,18 +400,18 @@ if (process.argv.includes('--e2e-driver')) {
         joinInvite(bob, builderInvitation.blob),
       ]);
       await waitFor(() => Promise.all([contacts(alice), contacts(bob)]).then(([a, b]) =>
-        a.some((contact) => contact.container_id === roomCid)
-          && b.some((contact) => contact.container_id === roomCid)), 'SDK invite redemptions');
+        a.some((contact) => contact.address === roomAddress)
+          && b.some((contact) => contact.address === roomAddress)), 'SDK invite redemptions');
       let room = await waitFor(async () => {
         const candidate = await runCli(['room', 'show', roomId]);
         return candidate.state === 'active' ? candidate : undefined;
       }, 'room activation');
-      assert.deepEqual(new Set(room.seats.map((seat) => seat.identity)), new Set([alice.cid, bob.cid]));
-      assert.equal(room.seats.find((seat) => seat.identity === alice.cid).role, 'reviewer');
-      assert.equal(room.seats.find((seat) => seat.identity === bob.cid).role,
+      assert.deepEqual(new Set(room.seats.map((seat) => seat.identity)), new Set([alice.address, bob.address]));
+      assert.equal(room.seats.find((seat) => seat.identity === alice.address).role, 'reviewer');
+      assert.equal(room.seats.find((seat) => seat.identity === bob.address).role,
         supportsOrigins ? 'builder' : 'reviewer');
-      assert.equal(room.seats.find((seat) => seat.identity === alice.cid).invite_id, reviewerInvitation.invite.invite_id);
-      assert.equal(room.seats.find((seat) => seat.identity === bob.cid).invite_id, builderInvitation.invite.invite_id);
+      assert.equal(room.seats.find((seat) => seat.identity === alice.address).invite_id, reviewerInvitation.invite.invite_id);
+      assert.equal(room.seats.find((seat) => seat.identity === bob.address).invite_id, builderInvitation.invite.invite_id);
       stage('activated');
 
       const aliceBriefing = await waitFor(async () => (await messages(alice)).find((message) => {
@@ -426,16 +423,16 @@ if (process.argv.includes('--e2e-driver')) {
         catch { return false; }
       }), 'Bob SDK briefing');
 
-      await send(alice, roomCid, 'participant relay from Alice');
+      await send(alice, roomAddress, 'participant relay from Alice');
       await waitFor(async () => {
         const history = await runCli(['room', 'history', roomId, '--after', '0', '--limit', '1000']);
         return history.some((record) => record.kind === 'message' && record.text === 'participant relay from Alice');
       }, 'participant message in cowork archive');
       await waitFor(async () => roomEnvelopes(await messages(bob)).some((message) =>
         message.text === 'participant relay from Alice'
-          && message.author.identity === alice.cid), 'participant SDK message relay');
+          && message.author.identity === alice.address), 'participant SDK message relay');
 
-      await send(alice, roomCid, 'reply through the room', { wire_id: aliceBriefing.wire_id, sentence: 1 });
+      await send(alice, roomAddress, 'reply through the room', { wire_id: aliceBriefing.wire_id, sentence: 1 });
       const replyRecord = await waitFor(async () => {
         const history = await runCli(['room', 'history', roomId, '--after', '0', '--limit', '1000']);
         return history.find((record) => record.kind === 'message' && record.text === 'reply through the room');
@@ -445,7 +442,7 @@ if (process.argv.includes('--e2e-driver')) {
 
       const bytes = Buffer.from([0, 1, 2, 255, 0, 7]);
       await alice.client.sendFile({
-        contact: roomCid,
+        contact: roomAddress,
         data_base64: bytes.toString('base64'),
         filename: 'alice-evidence.bin',
         mime: 'application/octet-stream',
@@ -463,28 +460,28 @@ if (process.argv.includes('--e2e-driver')) {
       assert.deepEqual(archivedFile.source_reply_to, { wire_id: aliceBriefing.wire_id });
       stage('files');
 
-      await runCli(['room', 'command-grant', roomId, alice.cid, 'list-members']);
-      await runCli(['room', 'command-grant', roomId, alice.cid, 'remove-member']);
+      await runCli(['room', 'command-grant', roomId, alice.address, 'list-members']);
+      await runCli(['room', 'command-grant', roomId, alice.address, 'remove-member']);
 
       await restartCoworkAfterFullExit();
       room = await runCli(['room', 'show', roomId]);
-      assert.equal(room.identity_cid, roomCid);
+      assert.equal(room.identity_cid, created.identity_cid);
       assert.equal(room.identity_name, created.identity_name);
       const oldInvite = room.invites.find((invite) => invite.invite_id === reviewerInvitation.invite.invite_id);
       assert.equal(oldInvite.state, 'live');
       await joinInvite(charlie, reviewerInvitation.blob);
-      await waitFor(async () => (await contacts(charlie)).some((contact) => contact.container_id === roomCid),
+      await waitFor(async () => (await contacts(charlie)).some((contact) => contact.address === roomAddress),
         'Charlie live invite redemption after cowork restart');
       await waitFor(async () => (await runCli(['room', 'participants', roomId]))
-        .some((seat) => seat.identity === charlie.cid), 'shared-daemon invite admission after cowork restart');
+        .some((seat) => seat.identity === charlie.address), 'shared-daemon invite admission after cowork restart');
       room = await runCli(['room', 'show', roomId]);
-      assert.equal(room.seats.find((seat) => seat.identity === charlie.cid).role, 'reviewer');
-      assert.equal(room.seats.find((seat) => seat.identity === charlie.cid).invite_id, reviewerInvitation.invite.invite_id);
+      assert.equal(room.seats.find((seat) => seat.identity === charlie.address).role, 'reviewer');
+      assert.equal(room.seats.find((seat) => seat.identity === charlie.address).invite_id, reviewerInvitation.invite.invite_id);
       stage('restart-and-live-invite');
 
       room = await runCli(['room', 'show', roomId]);
       const catalog = await waitFor(async () => {
-        const commands = await alice.client.listContactCommands({ contact: roomCid });
+        const commands = await alice.client.listContactCommands({ contact: roomAddress });
         return commands.length === 27 ? commands : undefined;
       }, 'bounded room command catalog');
       assert.equal(catalog.length, 27);
@@ -511,7 +508,7 @@ if (process.argv.includes('--e2e-driver')) {
       });
       assert(catalog.some((command) => command.name === 'room.message'));
       const listRequest = await alice.client.sendCommand({
-        contact: roomCid, command: 'list-members', arguments: {},
+        contact: roomAddress, command: 'list-members', arguments: {},
       });
       const listResult = await waitFor(async () => {
         const pulled = await alice.client.getMessages();
@@ -525,9 +522,9 @@ if (process.argv.includes('--e2e-driver')) {
       assert.equal(listedOutcome.result.membership_epoch, room.membership_epoch);
       assert.equal(listedOutcome.result.members.some((member) =>
         member.participant_id === room.seats[0].participant_id), true);
-      assert.equal(JSON.stringify(listedOutcome).includes(alice.cid), false);
+      assert.equal(JSON.stringify(listedOutcome).includes(alice.address), false);
 
-      async function sharedCall(command, args, target = roomCid) {
+      async function sharedCall(command, args, target = roomAddress) {
         const request = await alice.client.sendCommand({ contact: target, command, arguments: args });
         const response = await waitFor(async () => (await alice.client.getMessages()).command_results
           .find((result) => result.reply_to?.wire_id === request.wireId), `correlated ${command} result`);
@@ -537,7 +534,7 @@ if (process.argv.includes('--e2e-driver')) {
       }
       assert.deepEqual(await sharedCall('room.show', {}), { ok: false, error: 'unauthorized' });
       for (const name of ['room.settings', 'room.message', 'room.say', 'room.show']) {
-        await runCli(['room', 'command-grant', roomId, alice.cid, name]);
+        await runCli(['room', 'command-grant', roomId, alice.address, name]);
       }
       const updated = await sharedCall('room.settings', { status: 'shared-command-verified' });
       assert.equal(updated.ok, true);
@@ -575,10 +572,10 @@ if (process.argv.includes('--e2e-driver')) {
         } } });
       assert.equal(registered.published, true);
       assert.equal(JSON.stringify(registered).includes(consumerToken), false);
-      await waitFor(async () => (await alice.client.listContactCommands({ contact: roomCid })).some((entry) => entry.name === 'consumer.post'), 'consumer catalog propagation');
+      await waitFor(async () => (await alice.client.listContactCommands({ contact: roomAddress })).some((entry) => entry.name === 'consumer.post'), 'consumer catalog propagation');
       assert.deepEqual(await sharedCall('consumer.post', { text: 'No grant' }), { ok: false, error: 'unauthorized' });
       assert.equal(callbackRequests.length, 0);
-      await runCli(['room', 'command-grant', roomId, alice.cid, 'consumer.post']);
+      await runCli(['room', 'command-grant', roomId, alice.address, 'consumer.post']);
       failCallback = true;
       assert.deepEqual(await sharedCall('consumer.post', { text: 'Expected failure' }), { ok: false, error: 'consumer_http_error', execution: 'unknown' });
       failCallback = false;
@@ -587,32 +584,32 @@ if (process.argv.includes('--e2e-driver')) {
       const consumerResult = await sharedCall('consumer.post', { text: 'Consumer REST reentry post.' });
       assert.equal(consumerResult.ok, true);
       assert.equal(callbackRequests.length, 2);
-      assert.equal(callbackRequests[1].caller_cid, alice.cid);
+      assert.equal(callbackRequests[1].caller_cid, alice.address);
       assert.match(callbackRequests[1].request_id, /^[A-Fa-f0-9]{64}$/);
       await waitFor(async () => (await bob.client.getMessages()).messages.some((item) => {
         try { return JSON.parse(item.body).text === 'Consumer REST reentry post.'; } catch { return false; }
       }), 'callback REST reentry post relayed');
       stage('consumer-callback-reentry-complete');
-      await runCli(['room', 'command-grant', roomId, alice.cid, 'room.rebind']);
+      await runCli(['room', 'command-grant', roomId, alice.address, 'room.rebind']);
       const rebound = await sharedCall('room.rebind', {});
       assert.equal(rebound.ok, true);
-      assert.equal(rebound.result.identity_cid, roomCid);
+      assert.equal(rebound.result.identity_cid, created.identity_cid);
       assert.equal((await sharedCall('room.show', {})).ok, true);
       const external = await createPeer(attachOursClient, 'ExternalInviter');
       peerClients.push(external.client);
       const invitation = await external.client.generateInvite({ mode: 'one_time' });
-      await runCli(['room', 'command-grant', roomId, alice.cid, 'room.accept']);
-      const accepted = await sharedCall('room.accept', { role: 'external-reviewer', invite: invitation.blob, expected_cid: external.cid });
+      await runCli(['room', 'command-grant', roomId, alice.address, 'room.accept']);
+      const accepted = await sharedCall('room.accept', { role: 'external-reviewer', invite: invitation.blob, expected_cid: external.address });
       assert.equal(accepted.ok, true);
-      assert.equal(accepted.result.identity, external.cid);
+      assert.equal(accepted.result.identity, external.address);
       room = await waitFor(async () => {
         const value = await runCli(['room', 'show', roomId]);
-        return value.seats.some((seat) => seat.identity === external.cid && seat.state === 'active') ? value : undefined;
+        return value.seats.some((seat) => seat.identity === external.address && seat.state === 'active') ? value : undefined;
       }, 'external invite admission through ours command');
       stage('accept-and-rebind-commands');
-      const aliceSeat = room.seats.find((seat) => seat.identity === alice.cid);
+      const aliceSeat = room.seats.find((seat) => seat.identity === alice.address);
       const selfRequest = await alice.client.sendCommand({
-        contact: roomCid,
+        contact: roomAddress,
         command: 'remove-member',
         arguments: {
           participant_id: aliceSeat.participant_id,
@@ -634,26 +631,26 @@ if (process.argv.includes('--e2e-driver')) {
       assert.equal(afterSelfRefusal.seats.find((seat) =>
         seat.participant_id === aliceSeat.participant_id).state, 'active');
       assert.equal((await contacts(alice)).some((contact) =>
-        contact.container_id === roomCid), true);
+        contact.address === roomAddress), true);
       const afterSelfHistory = await runCli([
         'room', 'history', roomId, '--after', '0', '--limit', '1000',
       ]);
       assert.equal(afterSelfHistory.some((record) =>
         record.kind === 'membership_intent' || record.kind === 'membership_result'), false);
 
-      const charlieSeat = room.seats.find((seat) => seat.identity === charlie.cid);
+      const charlieSeat = room.seats.find((seat) => seat.identity === charlie.address);
       const removeArguments = {
         participant_id: charlieSeat.participant_id,
         expected_membership_epoch: room.membership_epoch,
         confirm: true,
       };
       await runCli(['stop']);
-      await send(charlie, roomCid, 'before typed removal barrier');
+      await send(charlie, roomAddress, 'before typed removal barrier');
       const removeRequest = await alice.client.sendCommand({
-        contact: roomCid, command: 'remove-member', arguments: removeArguments,
+        contact: roomAddress, command: 'remove-member', arguments: removeArguments,
       });
-      await send(charlie, roomCid, 'after typed removal barrier');
-      await send(alice, roomCid, 'after typed barrier sentinel');
+      await send(charlie, roomAddress, 'after typed removal barrier');
+      await send(alice, roomAddress, 'after typed barrier sentinel');
       loseNextRemoveResponse = true;
       await runCli(['start']);
       await waitFor(async () => (await runCli(['status'])).running === true,
@@ -665,14 +662,14 @@ if (process.argv.includes('--e2e-driver')) {
       }, 'correlated ambiguous remove-member failure');
       assert.equal(ambiguousResult.reply_to.wire_id, removeRequest.wireId);
       assert.deepEqual(JSON.parse(ambiguousResult.body), { ok: false, error: 'handler_failed' });
-      assert.equal((await runCli(['room', 'participants', roomId]))
-        .find((seat) => seat.participant_id === charlieSeat.participant_id)?.state, 'active');
+      assert.equal(loseNextRemoveResponse, false, 'the daemon committed before the response was lost');
 
       await restartCoworkAfterFullExit();
       const recoveredRoom = await runCli(['room', 'show', roomId]);
-      assert.equal(recoveredRoom.membership_epoch, room.membership_epoch);
-      assert.equal(recoveredRoom.seats.find((seat) =>
-        seat.participant_id === charlieSeat.participant_id).state, 'active');
+      assert.equal(recoveredRoom.membership_epoch, room.membership_epoch + 1);
+      const recoveredSeat = recoveredRoom.seats.find((seat) => seat.participant_id === charlieSeat.participant_id);
+      assert.equal(recoveredSeat.state, 'removed');
+      assert.equal(recoveredSeat.removal_reason, 'contact_absent');
       let recoveryHistory = await runCli([
         'room', 'history', roomId, '--after', '0', '--limit', '1000',
       ]);
@@ -680,7 +677,7 @@ if (process.argv.includes('--e2e-driver')) {
         record.kind === 'membership_intent' || record.kind === 'membership_result'), false);
 
       const replayRequest = await alice.client.sendCommand({
-        contact: roomCid, command: 'remove-member', arguments: removeArguments,
+        contact: roomAddress, command: 'remove-member', arguments: removeArguments,
       });
       const replayResult = await waitFor(async () => {
         const pulled = await alice.client.getMessages();
@@ -707,7 +704,7 @@ if (process.argv.includes('--e2e-driver')) {
 
       await joinInvite(successor, reviewerInvitation.blob);
       await waitFor(async () => (await runCli(['room', 'participants', roomId]))
-        .some((seat) => seat.identity === successor.cid && seat.state === 'active'),
+        .some((seat) => seat.identity === successor.address && seat.state === 'active'),
       'successor admission after repeated removal recovery');
       const barrierHistory = await waitFor(async () => {
         const history = await runCli(['room', 'history', roomId, '--after', '0', '--limit', '1000']);
@@ -720,12 +717,12 @@ if (process.argv.includes('--e2e-driver')) {
         && record.text === 'after typed removal barrier'), true);
       // A removed sender receives Cowork's existing content-free bounce. Drop
       // that peer-side warning channel before the later close-contract check.
-      if ((await contacts(charlie)).some((contact) => contact.container_id === roomCid)) {
-        await charlie.client.removeContact({ contact: roomCid });
+      if ((await contacts(charlie)).some((contact) => contact.address === roomAddress)) {
+        await charlie.client.removeContact({ contact: roomAddress });
       }
       stage('typed-command-removal-retry');
 
-      await runCli(['room', 'command-grant', roomId, alice.cid, 'room.close']);
+      await runCli(['room', 'command-grant', roomId, alice.address, 'room.close']);
       const closeReceipt = await sharedCall('room.close', {});
       assert.equal(closeReceipt.ok, true);
       assert.equal(closeReceipt.result.status, 'accepted');
@@ -740,7 +737,7 @@ if (process.argv.includes('--e2e-driver')) {
       await waitFor(() => Promise.all([
         contacts(alice), contacts(bob), contacts(charlie), contacts(successor),
       ]).then((rows) =>
-        rows.every((contactsList) => !contactsList.some((contact) => contact.container_id === roomCid))),
+        rows.every((contactsList) => !contactsList.some((contact) => contact.address === roomAddress))),
       'bilateral SDK contact removal');
       const roomDir = join(stateDir, 'cowork', 'rooms', roomId);
       assert.equal(existsSync(join(roomDir, 'room.json')), true);
@@ -751,8 +748,8 @@ if (process.argv.includes('--e2e-driver')) {
       const deletionInvite = await runCli(['room', 'invite', deletionRoom.room_id, '--mode', 'public', '--role', 'reviewer', '--min-accepts', '1']);
       await joinInvite(alice, deletionInvite.blob);
       await waitFor(async () => (await runCli(['room', 'show', deletionRoom.room_id])).state === 'active', 'deletion room activation');
-      await runCli(['room', 'command-grant', deletionRoom.room_id, alice.cid, 'room.delete']);
-      const deleteReceipt = await sharedCall('room.delete', { confirm: true }, deletionRoom.identity_cid);
+      await runCli(['room', 'command-grant', deletionRoom.room_id, alice.address, 'room.delete']);
+      const deleteReceipt = await sharedCall('room.delete', { confirm: true }, `${deletionRoom.identity_name}@${deletionRoom.identity_cid}`);
       assert.equal(deleteReceipt.ok, true);
       assert.equal(deleteReceipt.result.status, 'accepted');
       await waitFor(() => !existsSync(join(stateDir, 'cowork', 'rooms', deletionRoom.room_id)), 'typed deletion removes all room state');

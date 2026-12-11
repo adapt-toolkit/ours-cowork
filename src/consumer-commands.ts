@@ -1,3 +1,4 @@
+import { identityAddress } from './ours-address.ts';
 import { z } from 'zod';
 import Ajv, { type ValidateFunction } from 'ajv';
 import type { CommandContext, JsonValue } from '@ours.network/sdk';
@@ -126,7 +127,7 @@ export class ConsumerHandlers {
         method: 'POST', redirect: 'manual', signal: controller.signal,
         headers: { 'content-type': 'application/json', authorization: `Bearer ${target.token}` },
         body: JSON.stringify({ version: 1, command: definition.name, registration_revision: definition.revision,
-          request_id: context.request_wire_id, room_id: roomId, caller_cid: context.sender_cid, arguments: args }),
+          request_id: context.request_wire_id, room_id: roomId, caller_cid: identityAddress(context.sender_identity, context.sender_cid), arguments: args }),
       });
       if (!response.ok || !response.body || !/^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') ?? '')) {
         await response.body?.cancel();

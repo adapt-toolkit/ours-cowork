@@ -1,3 +1,4 @@
+import { PEER_PRINCIPAL_CID } from '../tests/fixtures/principal.mjs';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import React from 'react';
@@ -16,7 +17,7 @@ function createdRoom(): RoomDto {
     room_id: ROOM_ID,
     room_name: 'Launch room',
     identity_name: `cowork-room-${ROOM_ID}`,
-    identity_cid: 'cid-new-room',
+    identity_cid: PEER_PRINCIPAL_CID,
     mission: { goal: 'Release coordination', briefing: 'Keep deploy owners aligned' },
     state: 'provisioning',
     invites: [],

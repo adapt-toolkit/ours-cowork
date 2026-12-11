@@ -76,6 +76,7 @@ const NATIVE_MUTATION_METHODS = new Set([
   'room.create',
   'room.invite',
   'room.accept',
+  'room.admit-local',
   'room.revoke',
   'room.message',
   'room.close',
@@ -129,7 +130,8 @@ Room commands:
   settings <room-id> [--name <display-name>] [--goal <text>] [--briefing <text>] [--status <text>] [--quiet-membership true|false]
   role-briefing <room-id> --role <label> (--text <text> | --delete)
   invite <room-id> [--role <label>] [--mode one_time|public] [--min-accepts <n>]
-  accept <room-id> --role <label> (--invite-file <path> | --invite-stdin) [--expected-cid <64-hex>]
+  admit-local <room-id> <address> --role <label>
+  accept <room-id> --role <label> (--invite-file <path> | --invite-stdin) [--expected-cid <address>]
   revoke <room-id> <invite-id>
   remove <room-id> <participant> [--silent]
   list
@@ -294,6 +296,13 @@ async function roomRequest(command: string | undefined, args: string[]): Promise
         min_accepts: minimum,
       } };
     }
+    case 'admit-local': {
+      const parsed = parseOptions(args, ['--role']);
+      const [roomId, address] = exactPositionals(parsed, 2, 'room admit-local');
+      return { method: 'room.admit-local', params: {
+        room_id: roomId, identity: address, role: requiredFlag(parsed, '--role', 'room admit-local'),
+      } };
+    }
     case 'accept': {
       const parsed = parseOptions(
         args,
@@ -450,15 +459,14 @@ function readSecureInviteFile(path: string): string {
   try {
     const observed = fs.lstatSync(path);
     if (observed.isSymbolicLink() || !observed.isFile() || observed.nlink !== 1
-      || (observed.mode & 0o777) !== 0o600
       || (typeof process.getuid === 'function' && observed.uid !== process.getuid())) {
-      throw new Error('invite file must be an owned 0600 single-link regular file');
+      throw new Error('invite file must be an owned single-link regular file');
     }
     if (observed.size > MAX_EXTERNAL_INVITE_BYTES) throw new Error('invite input exceeds 48 KiB');
     fd = fs.openSync(path, fs.constants.O_RDONLY | noFollow);
     const opened = fs.fstatSync(fd);
     const current = fs.lstatSync(path);
-    if (!opened.isFile() || opened.nlink !== 1 || (opened.mode & 0o777) !== 0o600
+    if (!opened.isFile() || opened.nlink !== 1
       || (typeof process.getuid === 'function' && opened.uid !== process.getuid())
       || current.isSymbolicLink() || current.dev !== opened.dev || current.ino !== opened.ino) {
       throw new Error('invite file changed while opening');

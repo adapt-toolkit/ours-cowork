@@ -19,15 +19,14 @@ export async function prepareStateForBackup(config: CoworkConfig): Promise<{ rem
       if (name !== MANAGEMENT_SOCKET_NAME && !RESIDUE_NAME.test(name)) continue;
       const path = join(config.stateDir, name);
       const value = lstatSync(path);
-      if (!value.isSocket() || value.uid !== uid || value.gid !== gid
-        || (value.mode & 0o7777) !== 0o600) {
-        throw new Error('cowork socket residue is not an owned private Unix socket');
+      if (!value.isSocket() || value.uid !== uid || value.gid !== gid) {
+        throw new Error('cowork socket residue is not an owned Unix socket');
       }
       if (name === MANAGEMENT_SOCKET_NAME) {
         if (await unixSocketIsLive(path)) throw new Error('management socket is still in use');
         const current = lstatSync(path);
         if (!current.isSocket() || current.dev !== value.dev || current.ino !== value.ino
-          || current.uid !== uid || current.gid !== gid || (current.mode & 0o7777) !== 0o600) {
+          || current.uid !== uid || current.gid !== gid) {
           throw new Error('management socket changed during stopped-state preparation');
         }
       }

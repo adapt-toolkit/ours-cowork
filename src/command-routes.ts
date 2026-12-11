@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { ContainerIdSchema, RuntimeCommandGrantPatternSchema } from './contracts.ts';
+import { IdentityAddressSchema } from './address-schema.ts';
+import { RuntimeCommandGrantPatternSchema } from './contracts.ts';
 import type { AuthenticatedRouteTable } from './transports.ts';
 
 export interface RoomServiceApi {
@@ -13,6 +14,7 @@ export interface RoomServiceApi {
   setRoleBriefing(roomId: string, input: unknown): Promise<unknown>;
   deleteRoleBriefing(roomId: string, input: unknown): Promise<unknown>;
   createInvite(roomId: string, input: unknown): Promise<unknown>;
+  admitLocal(roomId: string, input: unknown): Promise<unknown>;
   acceptExternalInvite(roomId: string, input: unknown): Promise<unknown>;
   revokeInvite(roomId: string, inviteId: string): Promise<unknown>;
   recoverInvites(roomId: string): Promise<unknown>;
@@ -57,7 +59,7 @@ const RestRoleParams = z.object({
   room_id: z.string(), role: z.string(),
 }).strict();
 const RuntimeCommandGrantParams = z.object({
-  room_id: z.string(), caller_cid: ContainerIdSchema, command: RuntimeCommandGrantPatternSchema,
+  room_id: z.string(), caller_cid: IdentityAddressSchema, command: RuntimeCommandGrantPatternSchema,
 }).strict();
 const RuntimeRoleCommandGrantParams = z.object({
   room_id: z.string(), role: z.string(), commands: z.array(RuntimeCommandGrantPatternSchema),
@@ -69,7 +71,7 @@ const ExternalInviteAcceptParams = z.object({
   room_id: z.string(),
   role: z.string(),
   invite: z.string(),
-  expected_cid: z.string().optional(),
+  expected_cid: IdentityAddressSchema.optional(),
 }).strict();
 
 export function createServiceRoutes(service: RoomServiceApi): AuthenticatedRouteTable {
@@ -179,9 +181,15 @@ export function createServiceRoutes(service: RoomServiceApi): AuthenticatedRoute
   } satisfies AuthenticatedRouteTable;
 }
 
-/** Secret-bearing routes require a private socket or explicitly authenticated HTTP management. */
+/** These routes require a private socket or explicitly authenticated HTTP management. */
 export function createPrivateServiceRoutes(service: RoomServiceApi): AuthenticatedRouteTable {
   return {
+    'room.admit-local': { auth: true, run: (params) => {
+      const { room_id, ...input } = z.object({
+        room_id: z.string(), identity: IdentityAddressSchema, role: z.string(),
+      }).strict().parse(params);
+      return service.admitLocal(room_id, input);
+    } },
     'room.accept': { auth: true, run: (params) => {
       const { room_id, ...input } = ExternalInviteAcceptParams.parse(params);
       return service.acceptExternalInvite(room_id, input);

@@ -1,3 +1,4 @@
+import { fixtureAddress } from '../tests/fixtures/principal.mjs';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import React from 'react';
@@ -19,7 +20,7 @@ function deferred<T>() {
 
 function room(state: RoomDto['state']): RoomDto {
   return {
-    version: 1, room_id: ROOM_ID, room_name: 'Operations', identity_name: 'cowork-room-operations', identity_cid: 'cid-room',
+    version: 1, room_id: ROOM_ID, room_name: 'Operations', identity_name: 'cowork-room-operations', identity_cid: '1'.repeat(64),
     mission: { goal: 'Release coordination', briefing: 'Coordinate the release' }, state,
     invites: [], seats: [], created_at: AT,
     ...(state === 'closed' ? { closed_at: AT } : {}),
@@ -176,7 +177,7 @@ describe('close and delete actions', () => {
     const lateParticipants = deferred<ParticipantDto[]>();
     const lateHistory = deferred<CommunicationRecordDto[]>();
     const participant: ParticipantDto = {
-      identity: 'cid-late', display_name: 'Late Participant', role: 'builder',
+      identity: fixtureAddress('late'), display_name: 'Late Participant', role: 'builder',
       invite_id: 'invite-late', accepted_at: AT,
     };
     const record: CommunicationRecordDto = {

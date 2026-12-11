@@ -207,9 +207,7 @@ export class CoworkStore {
       let created = false;
       try {
         this.fs.mkdirSync(roomDir, { mode: DIRECTORY_MODE }); created = true;
-        this.fs.chmodSync(roomDir, DIRECTORY_MODE);
         this.fs.mkdirSync(this.blobsDirectory(room.room_id), { mode: DIRECTORY_MODE });
-        this.fs.chmodSync(this.blobsDirectory(room.room_id), DIRECTORY_MODE);
         this.fsyncDirectory(roomDir); this.fsyncDirectory(this.roomsDirectory());
         this.withDatabase(room.room_id, () => undefined, true);
         this.atomicMetadataWrite(this.metadataPath(room.room_id), room);
@@ -536,11 +534,11 @@ export class CoworkStore {
     }
     let db: Database.Database | undefined;
     try {
-      this.secureSqliteFiles(path);
-      db = new Database(path, { fileMustExist: !create });
+      this.checkSqliteFiles(path);
+      if (create) this.fs.closeSync(this.fs.openSync(path, nodeFs.constants.O_CREAT | nodeFs.constants.O_EXCL | nodeFs.constants.O_WRONLY | NO_FOLLOW, FILE_MODE));
+      db = new Database(path, { fileMustExist: true });
       const activeDb = db;
       if (guardFd !== undefined) this.validateOpenPath(guardFd, path, 'room archive database', 'file', true);
-      this.fs.chmodSync(path, FILE_MODE);
       const existingVersion = create
         ? undefined
         : activeDb.pragma('user_version', { simple: true }) as number;
@@ -597,15 +595,15 @@ export class CoworkStore {
           this.reconciledBlobRooms.add(roomId);
         }
       }
-      this.secureSqliteFiles(path);
+      this.checkSqliteFiles(path);
       const result = work(activeDb);
-      this.secureSqliteFiles(path);
+      this.checkSqliteFiles(path);
       return result;
     } catch (error) { throw this.wrap(`failed to access room "${roomId}" SQLite archive`, error); }
     finally {
       try { db?.close(); } catch { /* preceding outcome wins */ }
       if (guardFd !== undefined) try { this.fs.closeSync(guardFd); } catch { /* preceding outcome wins */ }
-      this.secureSqliteFiles(path);
+      this.checkSqliteFiles(path);
     }
   }
 
@@ -668,7 +666,6 @@ export class CoworkStore {
       fd = this.fs.openSync(temp, nodeFs.constants.O_CREAT | nodeFs.constants.O_EXCL | nodeFs.constants.O_WRONLY | NO_FOLLOW, FILE_MODE);
       this.writeAll(fd, bytes); this.fs.fsyncSync(fd); this.fs.closeSync(fd); fd = undefined;
       this.fs.renameSync(temp, final); this.fsyncDirectory(directory);
-      this.fs.chmodSync(final, FILE_MODE);
       return { path: join('blobs', digest), created: true };
     } finally {
       if (fd !== undefined) try { this.fs.closeSync(fd); } catch {}
@@ -706,7 +703,6 @@ export class CoworkStore {
       }
       if (!/^[0-9a-f]{64}$/.test(entry.name)) throw new CoworkStorageError(`unexpected room blob residue: ${entry.name}`);
       this.assertRegularFile(path, referenced.has(entry.name) ? 'room file blob' : 'unreferenced room file blob');
-      this.fs.chmodSync(path, FILE_MODE);
       if (referenced.has(entry.name)) continue;
       this.fs.unlinkSync(path);
       changed = true;
@@ -714,11 +710,10 @@ export class CoworkStore {
     if (changed) this.fsyncDirectory(directory);
   }
 
-  private secureSqliteFiles(path: string): void {
+  private checkSqliteFiles(path: string): void {
     for (const candidate of [path, `${path}-wal`, `${path}-shm`]) {
       if (!this.lstatIfPresent(candidate)) continue;
       this.assertRegularFile(candidate, `SQLite file ${basename(candidate)}`);
-      this.fs.chmodSync(candidate, FILE_MODE);
     }
   }
 
@@ -794,12 +789,11 @@ export class CoworkStore {
     let stat = this.lstatIfPresent(path);
     if (!stat) { if (!create) throw new CoworkStorageError(`${label} does not exist`); this.createPrivateDirectoryTree(path, label); stat = this.fs.lstatSync(path); }
     if (stat.isSymbolicLink() || !stat.isDirectory()) throw new CoworkStorageError(`${label} is not a private directory`);
-    this.fs.chmodSync(path, DIRECTORY_MODE);
   }
   private createPrivateDirectoryTree(path: string, label: string): void {
     const missing: string[] = []; let cursor = path;
     for (;;) { const stat = this.lstatIfPresent(cursor); if (stat) { if (stat.isSymbolicLink() || !stat.isDirectory()) throw new CoworkStorageError(`${label} parent is unsafe`); break; } missing.push(cursor); const parent = dirname(cursor); if (parent === cursor) throw new CoworkStorageError(`cannot find existing parent for ${label}`); cursor = parent; }
-    for (const directory of missing.reverse()) { this.fs.mkdirSync(directory, { mode: DIRECTORY_MODE }); this.fs.chmodSync(directory, DIRECTORY_MODE); this.fsyncDirectory(directory); this.fsyncDirectory(dirname(directory)); }
+    for (const directory of missing.reverse()) { this.fs.mkdirSync(directory, { mode: DIRECTORY_MODE }); this.fsyncDirectory(directory); this.fsyncDirectory(dirname(directory)); }
   }
   private rejectSymlink(path: string, label: string): void { if (this.fs.lstatSync(path).isSymbolicLink()) throw new CoworkStorageError(`${label} must not be a symbolic link (symlink)`); }
   private assertRegularFile(path: string, label: string): void { this.rejectSymlink(path, label); const stat = this.fs.lstatSync(path); if (!stat.isFile() || stat.nlink !== 1) throw new CoworkStorageError(`${label} is not a safe regular file`); }

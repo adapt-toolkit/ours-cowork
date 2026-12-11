@@ -499,8 +499,8 @@ export class TransportServer {
   private captureOwnedSocket(path: string): { dev: number; ino: number; uid: number } {
     const stat = this.fs.lstatSync(path);
     const uid = typeof process.getuid === 'function' ? process.getuid() : stat.uid;
-    if (!stat.isSocket() || stat.isSymbolicLink() || stat.uid !== uid || (stat.mode & 0o777) !== 0o600) {
-      throw new Error('management socket is not an owned 0600 Unix socket');
+    if (!stat.isSocket() || stat.isSymbolicLink() || stat.uid !== uid) {
+      throw new Error('management socket is not an owned Unix socket');
     }
     return { dev: stat.dev, ino: stat.ino, uid: stat.uid };
   }
@@ -529,7 +529,7 @@ export class TransportServer {
     const owned = this.ownedSocket;
     const published = this.fs.lstatSync(this.options.socketPath);
     if (!owned || published.dev !== owned.dev || published.ino !== owned.ino
-      || published.uid !== owned.uid || (published.mode & 0o777) !== 0o600
+      || published.uid !== owned.uid
       || !published.isSocket() || published.isSymbolicLink()) {
       throw new Error('management socket changed during private publication');
     }

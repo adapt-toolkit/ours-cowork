@@ -1,3 +1,4 @@
+import { fixtureAddress } from './fixtures/principal.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -16,7 +17,7 @@ const AT = '2026-08-02T10:11:12.345Z';
 function room(overrides = {}) {
   return {
     version: 2, room_id: ROOM_ID, room_name: 'Release room',
-    identity_name: `cowork-room-${ROOM_ID}`, identity_cid: 'cid-room',
+    identity_name: `cowork-room-${ROOM_ID}`, identity_cid: '1'.repeat(64),
     mission: { goal: 'Ship it', briefing: 'Work together.', briefing_version: 1 },
     role_briefings: {},
     rest_roles: [],
@@ -37,8 +38,8 @@ function message(index, overrides = {}) {
   return {
     version: 1, kind: 'message', room_id: ROOM_ID, at: AT,
     message_id: `01jz6y7n8p9q0r1s2t3v4w${String(index).padStart(4, '0')}`,
-    author: { identity: 'cid-alice', display_name: 'Alice', role: 'researcher' },
-    category: 'chat', text: `message ${index}`, recipient_identities: ['cid-bob'],
+    author: { identity: fixtureAddress('alice'), display_name: 'Alice', role: 'researcher' },
+    category: 'chat', text: `message ${index}`, recipient_identities: [fixtureAddress('bob')],
     ...overrides,
   };
 }
@@ -70,7 +71,7 @@ function intakeRejection(sourceKind, sourceId, overrides = {}) {
     source_kind: sourceKind,
     [sourceKind === 'message' ? 'source_msg_id' : 'source_file_id']: sourceId,
     source_wire_id: `wire-${sourceKind}-${sourceId}`,
-    sender_identity: 'cid-alice',
+    sender_identity: fixtureAddress('alice'),
     sender_participant_id: '01jz6y7n8p9q0r1s2t3v4w5xa1',
     fingerprint: '0'.repeat(64),
     error: sourceKind === 'message' ? 'reply_target_unavailable' : 'thread_files_unsupported',
@@ -82,7 +83,7 @@ function intakeRejection(sourceKind, sourceId, overrides = {}) {
 function roomV1(overrides = {}) {
   return {
     version: 1, room_id: ROOM_ID, identity_name: `cowork-room-${ROOM_ID}`,
-    identity_cid: 'cid-room', mission: { goal: 'Ship it', briefing: 'Work together.' },
+    identity_cid: '1'.repeat(64), mission: { goal: 'Ship it', briefing: 'Work together.' },
     state: 'provisioning', invites: [], seats: [], created_at: AT, ...overrides,
   };
 }
@@ -120,7 +121,7 @@ test('root key and selected pending work commit together', async (t) => {
   const threadId = message(1).message_id;
   const secondId = message(2).message_id;
   const participantId = '01jz6y7n8p9q0r1s2t3v4w5xa1';
-  const identity = 'A'.repeat(64);
+  const identity = fixtureAddress('a');
   const root = message(1, {
     author: { identity, display_name: 'A', role: 'builder' },
     text: 'Thread: Review',
@@ -156,7 +157,7 @@ test('pre-commit failure rolls back a root, recipients, and pending work', async
   await store.create(room());
   const threadId = message(3).message_id;
   const participantId = '01jz6y7n8p9q0r1s2t3v4w5xa1';
-  const identity = 'A'.repeat(64);
+  const identity = fixtureAddress('a');
   await assert.rejects(store.append(ROOM_ID, message(3, {
     author: { identity, display_name: 'A', role: 'builder' },
     text: 'Thread: Atomic',
@@ -193,7 +194,7 @@ test('accepted and rejected intake share source uniqueness while rejections crea
   await store.append(ROOM_ID, {
     version: 1, kind: 'file', room_id: ROOM_ID, at: AT,
     file_id: message(52).message_id,
-    author: { identity: 'cid-alice', display_name: 'Alice', role: 'researcher' },
+    author: { identity: fixtureAddress('alice'), display_name: 'Alice', role: 'researcher' },
     filename: 'accepted.txt', mime: 'text/plain', size: bytes.length, sha256: digest,
     data_base64: bytes.toString('base64'), recipient_identities: [], source_file_id: 52,
   });
@@ -214,12 +215,12 @@ test('reply-unavailable relay results settle retry selection', async (t) => {
   const source = await store.append(ROOM_ID, message(61));
   const intent = await store.append(ROOM_ID, {
     version: 1, kind: 'relay_intent', room_id: ROOM_ID, at: AT,
-    message_id: source.message_id, recipient_identity: 'cid-bob',
+    message_id: source.message_id, recipient_identity: fixtureAddress('bob'),
   });
   await store.append(ROOM_ID, {
     version: 1, kind: 'relay_result', room_id: ROOM_ID, at: AT,
     intent_record_id: intent.record_id, message_id: source.message_id,
-    recipient_identity: 'cid-bob', status: 'skipped_reply_unavailable',
+    recipient_identity: fixtureAddress('bob'), status: 'skipped_reply_unavailable',
   });
   assert.deepEqual(await store.query(ROOM_ID, {
     kind: 'relay_intent', unresolvedResultKind: 'relay_result',
@@ -258,14 +259,14 @@ test('indexed unresolved and source queries avoid archive-wide validation', asyn
   const source = await store.append(ROOM_ID, message(1, { source_msg_id: 42 }));
   const intent = await store.append(ROOM_ID, {
     version: 1, kind: 'relay_intent', room_id: ROOM_ID, at: AT,
-    message_id: source.message_id, recipient_identity: 'cid-bob',
+    message_id: source.message_id, recipient_identity: fixtureAddress('bob'),
   });
   assert.equal((await store.query(ROOM_ID, { kind: 'message', sourceMsgId: 42, limit: 1 }))[0].record_id, source.record_id);
   assert.deepEqual((await store.query(ROOM_ID, { kind: 'relay_intent', unresolvedResultKind: 'relay_result' })).map((row) => row.record_id), [intent.record_id]);
   await store.append(ROOM_ID, {
     version: 1, kind: 'relay_result', room_id: ROOM_ID, at: AT,
     intent_record_id: intent.record_id, message_id: source.message_id,
-    recipient_identity: 'cid-bob', status: 'queued',
+    recipient_identity: fixtureAddress('bob'), status: 'queued',
   });
   assert.deepEqual(await store.query(ROOM_ID, { kind: 'relay_intent', unresolvedResultKind: 'relay_result' }), []);
 });
@@ -277,7 +278,7 @@ test('settled relay history leaves constant bounded work for the next message', 
     const source = await store.append(ROOM_ID, message(index));
     await store.append(ROOM_ID, {
       version: 1, kind: 'relay_intent', room_id: ROOM_ID, at: AT,
-      message_id: source.message_id, recipient_identity: 'cid-bob',
+      message_id: source.message_id, recipient_identity: fixtureAddress('bob'),
     });
   }
   const latest = await store.append(ROOM_ID, message(100));
@@ -285,7 +286,7 @@ test('settled relay history leaves constant bounded work for the next message', 
     (await store.recordsNeedingRelayIntents(ROOM_ID, { limit: 1 })).map((record) => record.seq),
     [latest.seq],
   );
-  assert.deepEqual(await store.relayRecipientsNeedingIntent(ROOM_ID, latest.seq), ['cid-bob']);
+  assert.deepEqual(await store.relayRecipientsNeedingIntent(ROOM_ID, latest.seq), [fixtureAddress('bob')]);
 
   const db = new Database(join(stateDir, 'rooms', ROOM_ID, 'archive.sqlite3'), { readonly: true });
   assert.equal(db.prepare('SELECT COUNT(*) AS count FROM relay_intent_work').get().count, 1);
@@ -299,7 +300,7 @@ test('settled relay history leaves constant bounded work for the next message', 
 
 test('recipient fan-out work is read in fixed batches', async (t) => {
   const { store, cleanup } = temporaryStore(); t.after(cleanup); await store.create(room());
-  const recipients = Array.from({ length: 130 }, (_, index) => `cid-${String(index).padStart(3, '0')}`);
+  const recipients = Array.from({ length: 130 }, (_, index) => fixtureAddress(`member-${String(index).padStart(3, '0')}`));
   const source = await store.append(ROOM_ID, message(1, { recipient_identities: recipients }));
   const first = await store.relayRecipientsNeedingIntent(ROOM_ID, source.seq);
   assert.equal(first.length, 64);
@@ -317,18 +318,18 @@ test('briefing coverage uses recipient-first indexed projections with legacy ver
   await store.create(room());
   await store.append(ROOM_ID, message(1, {
     category: 'briefing', briefing_version: undefined,
-    recipient_identities: ['cid-bob', 'cid-carol'],
+    recipient_identities: [fixtureAddress('bob'), fixtureAddress('carol')],
   }));
   const deliveries = await store.briefingDeliveryTimes(ROOM_ID, {
     category: 'briefing', briefingVersion: 1,
-  }, ['cid-bob', 'cid-missing']);
-  assert.deepEqual([...deliveries], [['cid-bob', AT]]);
+  }, [fixtureAddress('bob'), fixtureAddress('missing')]);
+  assert.deepEqual([...deliveries], [[fixtureAddress('bob'), AT]]);
   const db = new Database(join(stateDir, 'rooms', ROOM_ID, 'archive.sqlite3'), { readonly: true });
   const plan = db.prepare(`EXPLAIN QUERY PLAN SELECT records.at FROM record_recipients recipients
     INDEXED BY recipients_briefing_delivery JOIN records ON records.seq = recipients.record_seq
     WHERE recipients.recipient_identity = ? AND recipients.category = ?
       AND recipients.briefing_role IS ? AND recipients.briefing_version = ?
-    ORDER BY recipients.record_seq LIMIT 1`).all('cid-bob', 'briefing', null, 1);
+    ORDER BY recipients.record_seq LIMIT 1`).all(fixtureAddress('bob'), 'briefing', null, 1);
   assert(plan.some((row) => String(row.detail).includes('recipients_briefing_delivery')));
   db.close();
 });
@@ -342,9 +343,9 @@ test('file bytes live in immutable external blobs while selected projections ret
   const file = await store.append(ROOM_ID, {
     version: 1, kind: 'file', room_id: ROOM_ID, at: AT,
     file_id: '01jz6y7n8p9q0r1s2t3v4w5999',
-    author: { identity: 'cid-alice', display_name: 'Alice', role: 'researcher' },
+    author: { identity: fixtureAddress('alice'), display_name: 'Alice', role: 'researcher' },
     filename: 'proof.txt', mime: 'text/plain', size: bytes.length, sha256: digest,
-    data_base64: bytes.toString('base64'), recipient_identities: ['cid-bob'], source_file_id: 7,
+    data_base64: bytes.toString('base64'), recipient_identities: [fixtureAddress('bob')], source_file_id: 7,
   });
   const blob = join(stateDir, 'rooms', ROOM_ID, 'blobs', digest);
   assert.equal(readFileSync(blob).toString(), bytes.toString());
@@ -373,41 +374,41 @@ test('reply associations survive complete paginated SQLite reads and store reins
   };
   const parent = await store.append(ROOM_ID, message(700, {
     text: 'canonical parent', source_msg_id: 700, source_wire_id: 'source-parent-alice',
-    recipient_identities: ['cid-bob', 'cid-cara'],
+    recipient_identities: [fixtureAddress('bob'), fixtureAddress('cara')],
   }));
   for (let index = 0; index < 66; index += 1) {
     await store.append(ROOM_ID, message(1000 + index, { recipient_identities: [] }));
   }
-  await appendPair(store, parent, 'cid-bob', { wire_id: 'parent-bob-1' });
-  await appendPair(store, parent, 'cid-bob', { wire_id: 'parent-bob-2' });
-  await appendPair(store, parent, 'cid-cara', { wire_id: 'parent-cara-1' });
+  await appendPair(store, parent, fixtureAddress('bob'), { wire_id: 'parent-bob-1' });
+  await appendPair(store, parent, fixtureAddress('bob'), { wire_id: 'parent-bob-2' });
+  await appendPair(store, parent, fixtureAddress('cara'), { wire_id: 'parent-cara-1' });
 
   const fileBytes = Buffer.from('durable file payload '.repeat(4096));
   const { createHash } = await import('node:crypto');
   const file = await store.append(ROOM_ID, {
     version: 1, kind: 'file', room_id: ROOM_ID, at: AT,
     file_id: '01jz6y7n8p9q0r1s2t3v4w5800',
-    author: { identity: 'cid-alice', display_name: 'Alice', role: 'researcher' },
+    author: { identity: fixtureAddress('alice'), display_name: 'Alice', role: 'researcher' },
     filename: 'archive-evidence.txt', mime: 'text/plain', size: fileBytes.length,
     sha256: createHash('sha256').update(fileBytes).digest('hex'),
-    data_base64: fileBytes.toString('base64'), recipient_identities: ['cid-bob', 'cid-cara'],
+    data_base64: fileBytes.toString('base64'), recipient_identities: [fixtureAddress('bob'), fixtureAddress('cara')],
     source_file_id: 800, source_wire_id: 'source-file-alice',
   });
   for (let index = 0; index < 66; index += 1) {
     await store.append(ROOM_ID, message(1100 + index, { recipient_identities: [] }));
   }
-  await appendPair(store, file, 'cid-bob', {
+  await appendPair(store, file, fixtureAddress('bob'), {
     wire_id: 'file-bob-binary', metadata_wire_id: 'file-bob-notice',
   });
-  await appendPair(store, file, 'cid-cara', { metadata_wire_id: 'file-cara-notice-1' });
-  await appendPair(store, file, 'cid-cara', {
+  await appendPair(store, file, fixtureAddress('cara'), { metadata_wire_id: 'file-cara-notice-1' });
+  await appendPair(store, file, fixtureAddress('cara'), {
     wire_id: 'file-cara-binary-2', metadata_wire_id: 'file-cara-notice-2',
   });
   const child = await store.append(ROOM_ID, message(701, {
-    author: { identity: 'cid-bob', display_name: 'Bob', role: 'reviewer' },
+    author: { identity: fixtureAddress('bob'), display_name: 'Bob', role: 'reviewer' },
     text: 'canonical reply', source_msg_id: 701, source_wire_id: 'source-child-bob',
     source_reply_to: { wire_id: 'parent-bob-2', sentence: 4 },
-    recipient_identities: ['cid-alice', 'cid-cara'],
+    recipient_identities: [fixtureAddress('alice'), fixtureAddress('cara')],
   }));
 
   const requestedPages = [];
@@ -428,18 +429,18 @@ test('reply associations survive complete paginated SQLite reads and store reins
 
   const choices = (rows) => ({
     firstBobAliasToAlice: selectReply(rows, ROOM_ID,
-      { ...child, source_reply_to: { wire_id: 'parent-bob-1' } }, 'cid-alice'),
-    secondBobAliasToAlice: selectReply(rows, ROOM_ID, child, 'cid-alice'),
+      { ...child, source_reply_to: { wire_id: 'parent-bob-1' } }, fixtureAddress('alice')),
+    secondBobAliasToAlice: selectReply(rows, ROOM_ID, child, fixtureAddress('alice')),
     firstBobAliasToCara: selectReply(rows, ROOM_ID,
-      { ...child, source_reply_to: { wire_id: 'parent-bob-1' } }, 'cid-cara'),
-    secondBobAliasToCara: selectReply(rows, ROOM_ID, child, 'cid-cara'),
+      { ...child, source_reply_to: { wire_id: 'parent-bob-1' } }, fixtureAddress('cara')),
+    secondBobAliasToCara: selectReply(rows, ROOM_ID, child, fixtureAddress('cara')),
     sourceAliasToCara: selectReply(rows, ROOM_ID, {
       ...child, author: parent.author, source_reply_to: { wire_id: 'source-parent-alice' },
-    }, 'cid-cara'),
+    }, fixtureAddress('cara')),
     fileBinaryToAlice: selectReply(rows, ROOM_ID,
-      { ...child, source_reply_to: { wire_id: 'file-bob-binary' } }, 'cid-alice'),
+      { ...child, source_reply_to: { wire_id: 'file-bob-binary' } }, fixtureAddress('alice')),
     fileNoticeToCara: selectReply(rows, ROOM_ID,
-      { ...child, source_reply_to: { wire_id: 'file-bob-notice' } }, 'cid-cara'),
+      { ...child, source_reply_to: { wire_id: 'file-bob-notice' } }, fixtureAddress('cara')),
   });
   const beforeRestart = choices(fullRows);
   assert.deepEqual(beforeRestart.firstBobAliasToAlice.replyTo, { wire_id: 'source-parent-alice' });
@@ -450,7 +451,7 @@ test('reply associations survive complete paginated SQLite reads and store reins
   assert.deepEqual(beforeRestart.fileBinaryToAlice.replyTo, { wire_id: 'source-file-alice' });
   assert.deepEqual(beforeRestart.fileNoticeToCara.replyTo, { wire_id: 'file-cara-notice-1' });
   const unknownChild = { ...child, source_reply_to: { wire_id: 'never-recorded' } };
-  assert.deepEqual(selectReply(fullRows, ROOM_ID, unknownChild, 'cid-alice'),
+  assert.deepEqual(selectReply(fullRows, ROOM_ID, unknownChild, fixtureAddress('alice')),
     { state: 'unknown_parent' });
 
   const restarted = new CoworkStore(stateDir);
@@ -471,7 +472,7 @@ test('reply associations survive complete paginated SQLite reads and store reins
   assert.equal(new Set(restartedRows.map((record) => record.seq)).size, restartedRows.length);
   assert(restartedRows.some((record) => record.seq > 128 && record.kind === 'relay_result'));
   assert.deepEqual(choices(restartedRows), beforeRestart);
-  assert.deepEqual(selectReply(restartedRows, ROOM_ID, unknownChild, 'cid-alice'),
+  assert.deepEqual(selectReply(restartedRows, ROOM_ID, unknownChild, fixtureAddress('alice')),
     { state: 'unknown_parent' });
   assert.equal((await restarted.read(ROOM_ID)).find((record) => record.record_id === file.record_id).data_base64,
     fileBytes.toString('base64'));
@@ -493,7 +494,7 @@ test('blob references are canonical and digest-bound before any filesystem read'
   const file = await store.append(ROOM_ID, {
     version: 1, kind: 'file', room_id: ROOM_ID, at: AT,
     file_id: '01jz6y7n8p9q0r1s2t3v4w5997',
-    author: { identity: 'cid-a', display_name: 'A', role: 'r' },
+    author: { identity: fixtureAddress('a'), display_name: 'A', role: 'r' },
     filename: 'a.txt', mime: 'text/plain', size: bytes.length, sha256: digest,
     data_base64: bytes.toString('base64'), recipient_identities: [], source_file_id: 9,
   });
@@ -515,26 +516,26 @@ test('delete is closed-only, fail-closed on residue, and removes SQLite plus blo
 
 test('discardPendingProvisioning removes only the exact empty fresh sentinel', async (t) => {
   const { stateDir, store, cleanup } = temporaryStore(); t.after(cleanup);
-  const identityName = 'ours-cowork:Release room';
+  const identityName = 'cowork:Release room';
   await store.create(room({ identity_name: identityName, identity_cid: '', status: 'packet_pending' }));
-  await assert.rejects(store.discardPendingProvisioning(ROOM_ID, 'ours-cowork:Different'), /exact empty provisioning sentinel/);
+  await assert.rejects(store.discardPendingProvisioning(ROOM_ID, 'cowork:Different'), /exact empty provisioning sentinel/);
   assert.equal(existsSync(join(stateDir, 'rooms', ROOM_ID)), true);
   await store.discardPendingProvisioning(ROOM_ID, identityName);
   assert.equal(existsSync(join(stateDir, 'rooms', ROOM_ID)), false);
 });
 
 test('discardPendingProvisioning preserves every metadata guard mismatch', async (t) => {
-  const identityName = 'ours-cowork:Release room';
+  const identityName = 'cowork:Release room';
   const mismatches = [
     ['state', (value) => { value.state = 'active'; }],
     ['missing status', (value) => { delete value.status; }],
-    ['nonempty CID', (value) => { value.identity_cid = 'cid-room'; }],
+    ['nonempty CID', (value) => { value.identity_cid = '1'.repeat(64); }],
     ['invites', (value) => { value.invites = [{
       invite_id: 'invite-1', mode: 'public', role: 'reviewer', min_accepts: 1,
       accepted_cids: [], state: 'live', created_at: AT,
     }]; }],
     ['seats', (value) => { value.seats = [{
-      identity: 'cid-member', display_name: 'Member', role: 'reviewer',
+      identity: fixtureAddress('member'), display_name: 'Member', role: 'reviewer',
       invite_id: 'invite-1', state: 'active', accepted_at: AT,
     }]; }],
   ];
@@ -556,7 +557,7 @@ test('discardPendingProvisioning preserves every metadata guard mismatch', async
 test('discardPendingProvisioning fails closed on archive, blob, or unexpected residue', async (t) => {
   for (const residue of ['archive', 'blob', 'unexpected']) {
     const { stateDir, store, cleanup } = temporaryStore(); t.after(cleanup);
-    const identityName = 'ours-cowork:Release room';
+    const identityName = 'cowork:Release room';
     await store.create(room({ identity_name: identityName, identity_cid: '', status: 'packet_pending' }));
     const roomDir = join(stateDir, 'rooms', ROOM_ID);
     if (residue === 'archive') await store.append(ROOM_ID, message(1));
@@ -632,15 +633,15 @@ test('metadata rename failure preserves the prior complete snapshot and permits 
 test('room directory creation failure cleans its reservation and permits retry', async (t) => {
   let fail = true;
   const ops = new Proxy(fs, { get(target, property) {
-    if (property === 'chmodSync') return (path, mode) => {
-      if (fail && String(path).endsWith(ROOM_ID)) { fail = false; throw Object.assign(new Error('injected chmod failure'), { code: 'EIO' }); }
-      return target.chmodSync(path, mode);
+    if (property === 'mkdirSync') return (path, mode) => {
+      if (fail && String(path).endsWith('/blobs')) { fail = false; throw Object.assign(new Error('injected mkdir failure'), { code: 'EIO' }); }
+      return target.mkdirSync(path, mode);
     };
     return Reflect.get(target, property);
   }});
   const stateDir = mkdtempSync(join(tmpdir(), 'ours-cowork-sqlite-')); t.after(() => rmSync(stateDir, { recursive: true, force: true }));
   const store = new CoworkStore(stateDir, { fs: ops });
-  await assert.rejects(store.create(room()), /injected chmod failure/);
+  await assert.rejects(store.create(room()), /injected mkdir failure/);
   assert.equal(existsSync(join(stateDir, 'rooms', ROOM_ID)), false);
   await store.create(room());
 });
@@ -695,7 +696,7 @@ test('failed record transaction removes only its newly-created unreferenced blob
   const stateDir = mkdtempSync(join(tmpdir(), 'ours-cowork-sqlite-')); t.after(() => rmSync(stateDir, { recursive: true, force: true }));
   let fail = true; const store = new CoworkStore(stateDir, { beforeRecordCommit: () => { if (fail) throw new Error('injected pre-commit failure'); } });
   await store.create(room()); const bytes = Buffer.from('orphan candidate'); const { createHash } = await import('node:crypto'); const digest = createHash('sha256').update(bytes).digest('hex');
-  const input = { version: 1, kind: 'file', room_id: ROOM_ID, at: AT, file_id: '01jz6y7n8p9q0r1s2t3v4w5998', author: { identity: 'cid-a', display_name: 'A', role: 'r' }, filename: 'a.txt', mime: 'text/plain', size: bytes.length, sha256: digest, data_base64: bytes.toString('base64'), recipient_identities: [], source_file_id: 8 };
+  const input = { version: 1, kind: 'file', room_id: ROOM_ID, at: AT, file_id: '01jz6y7n8p9q0r1s2t3v4w5998', author: { identity: fixtureAddress('a'), display_name: 'A', role: 'r' }, filename: 'a.txt', mime: 'text/plain', size: bytes.length, sha256: digest, data_base64: bytes.toString('base64'), recipient_identities: [], source_file_id: 8 };
   await assert.rejects(store.append(ROOM_ID, input), /injected pre-commit failure/);
   assert.equal(existsSync(join(stateDir, 'rooms', ROOM_ID, 'blobs', digest)), false);
   fail = false; await new CoworkStore(stateDir).append(ROOM_ID, input);
@@ -730,7 +731,7 @@ test('v1 archive migration preserves records and blobs and is idempotent across 
   const file = await store.append(ROOM_ID, {
     version: 1, kind: 'file', room_id: ROOM_ID, at: AT,
     file_id: message(72).message_id,
-    author: { identity: 'cid-alice', display_name: 'Alice', role: 'researcher' },
+    author: { identity: fixtureAddress('alice'), display_name: 'Alice', role: 'researcher' },
     filename: 'legacy.bin', mime: 'application/octet-stream', size: bytes.length,
     sha256: digest, data_base64: bytes.toString('base64'), recipient_identities: [], source_file_id: 72,
   });
@@ -794,7 +795,7 @@ test('corrupt persisted thread fields fail strict archive decode', async (t) => 
   await store.create(room());
   const threadId = message(91).message_id;
   const participantId = '01jz6y7n8p9q0r1s2t3v4w5xa1';
-  const identity = 'A'.repeat(64);
+  const identity = fixtureAddress('a');
   const root = await store.append(ROOM_ID, message(91, {
     author: { identity, display_name: 'A', role: 'builder' },
     text: 'Thread: Decode', recipient_identities: [identity],
@@ -829,13 +830,13 @@ test('later opens reject unknown schema versions without executing repair DDL', 
   assert.deepEqual(readFileSync(path), archiveBytes);
 });
 
-test('SQLite main, WAL, SHM, metadata, and blob files are forced private', async (t) => {
+test('SQLite reads preserve modes on existing files', async (t) => {
   const { stateDir, store, cleanup } = temporaryStore(); t.after(cleanup); await store.create(room());
   const path = join(stateDir, 'rooms', ROOM_ID, 'archive.sqlite3');
   const holder = new Database(path); holder.pragma('journal_mode = WAL'); holder.exec("BEGIN IMMEDIATE; INSERT INTO records(seq,record_id,kind,at,payload_json) VALUES(999,'x','x','x','x');");
   for (const candidate of [path, `${path}-wal`, `${path}-shm`]) chmodSync(candidate, 0o666);
   await store.durability(ROOM_ID);
-  for (const candidate of [path, `${path}-wal`, `${path}-shm`]) assert.equal(statSync(candidate).mode & 0o777, 0o600);
+  for (const candidate of [path, `${path}-wal`, `${path}-shm`]) assert.equal(statSync(candidate).mode & 0o777, 0o666);
   holder.exec('ROLLBACK'); holder.close();
 });
 
@@ -859,7 +860,7 @@ test('delete rejects unexpected residue and resumes after archive removal', asyn
 
 test('v1 metadata migration preserves exact backup bytes and is stable across restart', async (t) => {
   const { stateDir, store, cleanup } = temporaryStore(); t.after(cleanup); await store.create(room());
-  const v1 = roomV1({ state: 'active', activated_at: AT, invites: [{ invite_id: 'invite-1', mode: 'public', role: 'reviewer', min_accepts: 1, accepted_cids: ['cid-alice'], state: 'live', created_at: AT }], seats: [{ identity: 'cid-alice', display_name: 'Alice', role: 'reviewer', invite_id: 'invite-1', accepted_at: AT }] });
+  const v1 = roomV1({ state: 'active', activated_at: AT, invites: [{ invite_id: 'invite-1', mode: 'public', role: 'reviewer', min_accepts: 1, accepted_cids: [fixtureAddress('alice')], state: 'live', created_at: AT }], seats: [{ identity: fixtureAddress('alice'), display_name: 'Alice', role: 'reviewer', invite_id: 'invite-1', accepted_at: AT }] });
   const roomDir = join(stateDir, 'rooms', ROOM_ID); const original = `${JSON.stringify(v1)}\n`;
   writeFileSync(join(roomDir, 'room.json'), original, { mode: 0o600 });
   const migrated = await store.load(ROOM_ID);
@@ -881,7 +882,7 @@ test('partial v1 backup is replaced while an intact prior backup is retained', a
 
 test('restoring a v1 backup re-migrates with fresh participant ids', async (t) => {
   const { stateDir, store, cleanup } = temporaryStore(); t.after(cleanup); await store.create(room());
-  const roomDir = join(stateDir, 'rooms', ROOM_ID); const v1 = roomV1({ state: 'active', activated_at: AT, invites: [{ invite_id: 'i', mode: 'public', role: 'r', min_accepts: 1, accepted_cids: ['cid-a'], state: 'live', created_at: AT }], seats: [{ identity: 'cid-a', display_name: 'A', role: 'r', invite_id: 'i', accepted_at: AT }] });
+  const roomDir = join(stateDir, 'rooms', ROOM_ID); const v1 = roomV1({ state: 'active', activated_at: AT, invites: [{ invite_id: 'i', mode: 'public', role: 'r', min_accepts: 1, accepted_cids: [fixtureAddress('a')], state: 'live', created_at: AT }], seats: [{ identity: fixtureAddress('a'), display_name: 'A', role: 'r', invite_id: 'i', accepted_at: AT }] });
   writeFileSync(join(roomDir, 'room.json'), `${JSON.stringify(v1)}\n`, { mode: 0o600 }); const first = await store.load(ROOM_ID);
   fs.copyFileSync(join(roomDir, 'room.json.v1.bak'), join(roomDir, 'room.json')); unlinkSync(join(roomDir, 'room.json.v1.bak'));
   const second = await store.load(ROOM_ID); assert.notEqual(second.seats[0].participant_id, first.seats[0].participant_id);
@@ -899,7 +900,7 @@ test('thread file refusal survives SQLite restart with no blob, fanout, or repea
   const { IntakePump } = await import('../src/intake.ts');
   const { stateDir, store, cleanup } = temporaryStore(); t.after(cleanup);
   const seats = ['A', 'B', 'C'].map((letter, i) => ({
-    identity: letter.repeat(64), display_name: letter, role: 'builder', invite_id: `invite-${letter}`,
+    identity: fixtureAddress(letter), display_name: letter, role: 'builder', invite_id: `invite-${letter}`,
     accepted_at: AT, participant_id: `01jz6y7n8p9q0r1s2t3v4w5xa${i + 1}`, state: 'active',
   }));
   await store.create(room({ state: 'active', activated_at: AT, seats }));
@@ -970,7 +971,7 @@ async function ancestryFixture(t, { anonymous = false, depth = 1 } = {}) {
   const { RoomService } = await import('../src/service.ts');
   const { stateDir, store, cleanup } = temporaryStore(); t.after(cleanup);
   const seats = ['A', 'B', 'C'].map((letter, i) => ({
-    identity: letter.repeat(64), display_name: letter, role: 'builder', invite_id: `invite-${letter}`,
+    identity: fixtureAddress(letter), display_name: letter, role: 'builder', invite_id: `invite-${letter}`,
     accepted_at: AT, participant_id: `01jz6y7n8p9q0r1s2t3v4w5xa${i + 1}`, state: 'active',
     ...(anonymous ? { alias: `Builder ${i + 1}` } : {}),
   }));

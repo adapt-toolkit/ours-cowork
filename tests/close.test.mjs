@@ -1,3 +1,4 @@
+import { fixtureAddress } from './fixtures/principal.mjs';
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import * as fs from 'node:fs';
@@ -81,15 +82,15 @@ class MemoryStore {
 
 class FakePacket {
   name = `cowork-room-${ROOM_ID}`;
-  cid = 'cid-room';
+  cid = '1'.repeat(64);
   contacts = [
-    { name: 'Alice', container_id: 'cid-alice' },
-    { name: 'Outsider', container_id: 'cid-outsider' },
+    { name: 'Alice', address: fixtureAddress('alice') },
+    { name: 'Outsider', address: fixtureAddress('outsider') },
   ];
   removeCalls = [];
   outcomes = new Map([
-    ['cid-alice', { status: 'queued', notified: true, key_material_retained: true }],
-    ['cid-outsider', { status: 'send_failed', notified: false, key_material_retained: true }],
+    [fixtureAddress('alice'), { status: 'queued', notified: true, key_material_retained: true }],
+    [fixtureAddress('outsider'), { status: 'send_failed', notified: false, key_material_retained: true }],
   ]);
   beforeRemove;
   afterRemove;
@@ -106,7 +107,7 @@ class FakePacket {
   async removeContact(identity) {
     this.removeCalls.push(identity);
     if (this.beforeRemove) await this.beforeRemove(identity);
-    this.contacts = this.contacts.filter((contact) => contact.container_id !== identity);
+    this.contacts = this.contacts.filter((contact) => contact.address !== identity);
     if (this.afterRemove) await this.afterRemove(identity);
     return structuredClone(this.outcomes.get(identity)
       ?? { status: 'queued', notified: false, key_material_retained: true });
@@ -157,7 +158,7 @@ function room(overrides = {}) {
     room_id: ROOM_ID,
     room_name: 'Release room',
     identity_name: `cowork-room-${ROOM_ID}`,
-    identity_cid: 'cid-room',
+    identity_cid: '1'.repeat(64),
     mission: { goal: 'Ship', briefing: 'Read the mission.', briefing_version: 1 },
     role_briefings: {},
     anonymous: false,
@@ -166,10 +167,10 @@ function room(overrides = {}) {
     state: 'active',
     invites: [],
     seats: [
-      { identity: 'cid-alice', display_name: 'Alice', role: 'builder', invite_id: 'invite-a', accepted_at: AT, participant_id: '01jz6y7n8p9q0r1s2t3v4w5xb1', state: 'active' },
+      { identity: fixtureAddress('alice'), display_name: 'Alice', role: 'builder', invite_id: 'invite-a', accepted_at: AT, participant_id: '01jz6y7n8p9q0r1s2t3v4w5xb1', state: 'active' },
       // A historical seat which is no longer a current core contact must not
       // cause a fabricated remove call or close-notice outcome.
-      { identity: 'cid-former', display_name: 'Former', role: 'reviewer', invite_id: 'invite-b', accepted_at: AT, participant_id: '01jz6y7n8p9q0r1s2t3v4w5xb2', state: 'active' },
+      { identity: fixtureAddress('former'), display_name: 'Former', role: 'reviewer', invite_id: 'invite-b', accepted_at: AT, participant_id: '01jz6y7n8p9q0r1s2t3v4w5xb2', state: 'active' },
     ],
     created_at: AT,
     activated_at: AT,
@@ -307,23 +308,23 @@ async function assertConverged(f) {
 
 test('close uses current unique contacts, records actual outcomes, purges live last, and is idempotent', async () => {
   const f = fixture();
-  f.packet.contacts.unshift({ name: 'Duplicate Alice', container_id: 'cid-alice' });
+  f.packet.contacts.unshift({ name: 'Duplicate Alice', address: fixtureAddress('alice') });
   const closed = await f.service.closeRoom(ROOM_ID);
   assert.equal(closed.state, 'closed');
-  assert.deepEqual(f.packet.removeCalls, ['cid-alice', 'cid-outsider']);
+  assert.deepEqual(f.packet.removeCalls, [fixtureAddress('alice'), fixtureAddress('outsider')]);
   const records = await f.store.read(ROOM_ID);
   assert.deepEqual(byKind(records, 'close_notice_intent').map((record) => record.recipient_identity),
-    ['cid-alice', 'cid-outsider']);
+    [fixtureAddress('alice'), fixtureAddress('outsider')]);
   assert.deepEqual(byKind(records, 'close_notice_result').map((record) => ({
     recipient: record.recipient_identity,
     status: record.status,
     notified: record.notified,
     retained: record.key_material_retained,
   })), [
-    { recipient: 'cid-alice', status: 'queued', notified: true, retained: true },
-    { recipient: 'cid-outsider', status: 'send_failed', notified: false, retained: true },
+    { recipient: fixtureAddress('alice'), status: 'queued', notified: true, retained: true },
+    { recipient: fixtureAddress('outsider'), status: 'send_failed', notified: false, retained: true },
   ]);
-  assert.equal(records.some((record) => record.recipient_identity === 'cid-former'), false);
+  assert.equal(records.some((record) => record.recipient_identity === fixtureAddress('former')), false);
   assert.deepEqual(f.registry.destroyCalls, [ROOM_ID]);
 
   const snapshot = structuredClone(records);
@@ -331,7 +332,7 @@ test('close uses current unique contacts, records actual outcomes, purges live l
   assert.deepEqual(replay, closed);
   assert.deepEqual(await f.store.read(ROOM_ID), snapshot);
   assert.deepEqual(f.registry.destroyCalls, [ROOM_ID]);
-  assert.deepEqual(f.packet.removeCalls, ['cid-alice', 'cid-outsider']);
+  assert.deepEqual(f.packet.removeCalls, [fixtureAddress('alice'), fixtureAddress('outsider')]);
 });
 
 test('close refreshes contacts before effects and a refresh failure is a clean retry boundary', async () => {
@@ -394,7 +395,7 @@ test('every named close crash boundary resumes without success fabrication', asy
           room_id: ROOM_ID,
           at: LATER,
           intent_record_id: intent.record_id,
-          recipient_identity: 'cid-alice',
+          recipient_identity: fixtureAddress('alice'),
           status: 'send_failed',
           notified: false,
           key_material_retained: true,
@@ -480,13 +481,13 @@ test('a thrown unknown removal remains result-less until retry observes the cont
   let records = await f.store.read(ROOM_ID);
   assert.equal(byKind(records, 'close_notice_intent').length, 1);
   assert.equal(byKind(records, 'close_notice_result').length, 0);
-  assert.deepEqual(f.packet.contacts.map((contact) => contact.container_id), ['cid-alice', 'cid-outsider']);
+  assert.deepEqual(f.packet.contacts.map((contact) => contact.address), [fixtureAddress('alice'), fixtureAddress('outsider')]);
 
   f.packet.beforeRemove = undefined;
   await assertConverged(f);
   records = await f.store.read(ROOM_ID);
   const aliceIntents = byKind(records, 'close_notice_intent')
-    .filter((record) => record.recipient_identity === 'cid-alice');
+    .filter((record) => record.recipient_identity === fixtureAddress('alice'));
   assert.equal(aliceIntents.length, 1, 'retry reuses the durable result-less intent');
   const result = byKind(records, 'close_notice_result')
     .find((record) => record.intent_record_id === aliceIntents[0].record_id);
@@ -552,16 +553,16 @@ test('delete requires exact confirmation, closes first and returns only a host-s
 });
 
 async function commandFixture(command) {
-  const cid = 'A'.repeat(64);
+  const cid = fixtureAddress('alice', 'A'.repeat(64));
   const f = fixture({
     seats: [{ identity: cid, display_name: 'Alice', role: 'builder', invite_id: 'invite-a', accepted_at: AT,
       participant_id: '01jz6y7n8p9q0r1s2t3v4w5xb1', state: 'active' }],
     command_grants: [{ caller_cid: cid, command }], role_command_grants: [],
   });
-  f.packet.contacts = [{ name: 'Alice', container_id: cid }];
+  f.packet.contacts = [{ name: 'Alice', address: cid }];
   f.packet.registerRuntimeCommands = async (handlers) => { f.packet.runtimeCommands = handlers; };
   await f.service.recoverPacket(ROOM_ID);
-  return { ...f, context: { sender_cid: cid, sender_name: 'Alice', request_wire_id: 'B'.repeat(64) } };
+  return { ...f, context: { sender_cid: 'A'.repeat(64), sender_identity: 'alice', sender_name: 'Alice', request_wire_id: 'B'.repeat(64) } };
 }
 
 test('lifecycle command acceptance is durable before reply and execution follows SDK completion', async () => {
@@ -596,7 +597,7 @@ test('lifecycle command acceptance is durable before reply and execution follows
 
 test('competing lifecycle requests cannot overwrite an accepted delete and missing acknowledgement can resume', async () => {
   const f = await commandFixture('room.delete');
-  await f.service.grantRuntimeCommand(ROOM_ID, { caller_cid: f.context.sender_cid, command: 'room.close' });
+  await f.service.grantRuntimeCommand(ROOM_ID, { caller_cid: fixtureAddress(f.context.sender_identity, f.context.sender_cid), command: 'room.close' });
   const call = f.packet.runtimeCommands.sharedCommand;
   assert.equal((await call('room.delete', { confirm: true }, f.context)).result.status, 'accepted');
   assert.equal((await call('room.delete', { confirm: true }, f.context)).result.status, 'accepted', 'same request is idempotent');
@@ -622,7 +623,7 @@ test('failed lifecycle work remains inspectable and explicit management retry co
 test('interrupted deletion keeps its pending intent through archive removal and startup listing finishes final cleanup', async (t) => {
   const stateDir = mkdtempSync(join(tmpdir(), 'cowork-lifecycle-disk-'));
   t.after(() => rmSync(stateDir, { recursive: true, force: true }));
-  const request = { request_id: 'B'.repeat(64), caller_cid: 'A'.repeat(64), command: 'room.delete', state: 'pending', accepted_at: AT };
+  const request = { request_id: 'B'.repeat(64), caller_cid: fixtureAddress('A'), command: 'room.delete', state: 'pending', accepted_at: AT };
   const initial = new CoworkStore(stateDir);
   await initial.create(room({ state: 'closed', closed_at: LATER, lifecycle_request: request }));
   const otherId = '01jz6y7n8p9q0r1s2t3v4w5x6z';
@@ -653,8 +654,8 @@ test('interrupted deletion keeps its pending intent through archive removal and 
 
 test('text acknowledgement promoting close stops later snapshot work and shared commands', async () => {
   const f = await commandFixture('room.close');
-  await f.service.grantRuntimeCommand(ROOM_ID, { caller_cid: f.context.sender_cid, command: 'room.settings' });
-  const rows = [1, 2].map((n) => ({ msg_id: n, wire_id: String(n).repeat(64), sender_id: f.context.sender_cid,
+  await f.service.grantRuntimeCommand(ROOM_ID, { caller_cid: fixtureAddress(f.context.sender_identity, f.context.sender_cid), command: 'room.settings' });
+  const rows = [1, 2].map((n) => ({ msg_id: n, wire_id: String(n).repeat(64), sender_id: fixtureAddress(f.context.sender_identity, f.context.sender_cid),
     sender_name: 'Alice', text: `text ${n}`, date: AT }));
   let acknowledgements = 0;
   f.packet.listUnreadMessages = async () => rows;

@@ -1,3 +1,4 @@
+import { fixtureAddress } from '../tests/fixtures/principal.mjs';
 import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import React from 'react';
@@ -16,7 +17,7 @@ const MESSAGE_ID = '01jz6y7n8p9q0r1s2t3v4w5x72';
 function room(roomId = ROOM_ONE): RoomDto {
   const label = roomId === ROOM_ONE ? 'room-1' : 'room-2';
   return {
-    version: 1, room_id: roomId, room_name: label, identity_name: `cowork-${label}`, identity_cid: `cid-${label}`,
+    version: 1, room_id: roomId, room_name: label, identity_name: `cowork-${label}`, identity_cid: 'B'.repeat(64),
     mission: { goal: `Goal ${label}`, briefing: `Briefing ${label}` }, state: 'active',
     invites: [], seats: [], created_at: AT,
   };
@@ -26,8 +27,8 @@ function message(seq: number, overrides: Partial<MessageRecordDto> = {}): Messag
   return {
     version: 1, room_id: ROOM_ONE, seq, record_id: `${ROOM_ONE}:${seq}`, at: AT,
     kind: 'message', message_id: MESSAGE_ID,
-    author: { identity: 'cid-alice', display_name: 'Alice', role: 'builder' },
-    category: 'chat', text: `message ${seq}`, recipient_identities: ['cid-room-1'], ...overrides,
+    author: { identity: fixtureAddress('alice'), display_name: 'Alice', role: 'builder' },
+    category: 'chat', text: `message ${seq}`, recipient_identities: [fixtureAddress('cowork-room-1')], ...overrides,
   };
 }
 
@@ -35,7 +36,7 @@ function relay(seq: number): CommunicationRecordDto {
   return {
     version: 1, room_id: ROOM_ONE, seq, record_id: `${ROOM_ONE}:${seq}`, at: AT,
     kind: 'relay_result', intent_record_id: `intent-${seq}`, message_id: MESSAGE_ID,
-    recipient_identity: 'cid-alice', status: 'send_failed',
+    recipient_identity: fixtureAddress('alice'), status: 'send_failed',
   };
 }
 
@@ -43,10 +44,10 @@ function file(seq: number): FileRecordDto {
   return {
     version: 1, room_id: ROOM_ONE, seq, record_id: `${ROOM_ONE}:${seq}`, at: AT,
     kind: 'file', file_id: '01jz6y7n8p9q0r1s2t3v4w5x73',
-    author: { identity: 'cid-alice', display_name: 'Alice', role: 'builder' },
+    author: { identity: fixtureAddress('alice'), display_name: 'Alice', role: 'builder' },
     filename: 'proof.bin', mime: 'application/octet-stream', size: 1,
     sha256: '559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd',
-    data_base64: 'QQ==', recipient_identities: ['cid-room-1'], source_file_id: seq,
+    data_base64: 'QQ==', recipient_identities: [fixtureAddress('cowork-room-1')], source_file_id: seq,
   };
 }
 
@@ -59,7 +60,7 @@ function deferred<T>() {
 describe('chat, events, and archive projections', () => {
   it('interleaves inert file cards by numeric seq, excludes relay rows, and distinguishes message voices', () => {
     render(<ChatTimeline roomId={ROOM_ONE} records={[
-      message(10, { author: { identity: 'cid-room-1', display_name: 'Operations room', role: 'room' }, text: 'Room decision' }),
+      message(10, { author: { identity: fixtureAddress('cowork-room-1'), display_name: 'Operations room', role: 'room' }, text: 'Room decision' }),
       relay(4),
       file(3),
       message(2, { text: 'Participant update' }),
@@ -125,7 +126,7 @@ describe('chat, events, and archive projections', () => {
     expect(screen.getAllByRole('listitem')).toHaveLength(1);
     expect(screen.getByText('relay result')).toBeVisible();
     expect(screen.getByText('send_failed')).toBeVisible();
-    expect(screen.getByText(/"recipient_identity": "cid-alice"/)).toBeVisible();
+    expect(screen.getByText(new RegExp(`"recipient_identity": "${fixtureAddress('alice')}"`))).toBeVisible();
   });
 });
 

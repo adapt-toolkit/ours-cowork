@@ -63,7 +63,12 @@ base=$(printf '%s\n%s\n' "$local_version" "$published_version" | sort -V | tail 
 
 IFS=. read -r major minor patch <<<"$base"
 patch=${patch%%-*}
-version="${major}.${minor}.$((patch + 1))-nightly.${stamp}.${short_sha}"
+nightly_base="${major}.${minor}.$((patch + 1))"
+if [[ -n "${NIGHTLY_BASE_MAJOR:-}" ]]; then
+  [[ "$NIGHTLY_BASE_MAJOR" =~ ^[1-9][0-9]{0,3}$ ]] || { echo "invalid nightly base major" >&2; exit 1; }
+  if (( major < NIGHTLY_BASE_MAJOR )); then nightly_base="${NIGHTLY_BASE_MAJOR}.0.0"; fi
+fi
+version="${nightly_base}-nightly.${stamp}.${short_sha}"
 log "version: $base -> $version"
 
 npm version "$version" --no-git-tag-version --ignore-scripts >/dev/null

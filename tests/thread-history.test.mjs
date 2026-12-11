@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 const roomId='01jz6y7n8p9q0r1s2t3v4w5x6y', at='2026-08-02T10:11:12.000Z';
-const seats=['A','B','C'].map((c,i)=>({identity:c.repeat(64),state:'active',role:'reviewer',
+const seats=['A','B','C'].map((c,i)=>({identity:`${c}@${c.repeat(64)}`,state:'active',role:'reviewer',
   display_name:c,participant_id:`01jz6y7n8p9q0r1s2t3v4w5xa${i+1}`,alias:`reviewer #${i+1}`}));
 const room={room_id:roomId,state:'active',anonymous:false,seats};
 function row(seq,id,text) {

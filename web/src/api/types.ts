@@ -1,3 +1,4 @@
+import { identityAddress, parseIdentityAddress } from '../../../src/ours-address.ts';
 import { isNormalizedRoomName } from '../roomName';
 
 export type RoomState = 'provisioning' | 'active' | 'closing' | 'closed';
@@ -250,7 +251,10 @@ const INVITE_STATES = new Set<unknown>(['live', 'consumed', 'revoked', 'replacem
 const RELAY_STATUSES = new Set<unknown>(['queued', 'send_failed', 'skipped_removed', 'skipped_reply_unavailable']);
 const DELIVERY_STATUSES = new Set<unknown>(['queued', 'send_failed']);
 const LOWER_CROCKFORD_ULID = /^[0-7][0-9a-hjkmnp-tv-z]{25}$/;
-const CANONICAL_CONTAINER_ID = /^[0-9A-F]{64}$/;
+function isCanonicalAddress(value: string): boolean {
+  const parsed = parseIdentityAddress(value);
+  return parsed !== undefined && identityAddress(parsed.name, parsed.principalCid) === value;
+}
 const MAX_TEXT_BYTES = 262_144;
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const MAX_FILE_NAME_BYTES = 255;
@@ -368,7 +372,7 @@ export function isRoomDto(value: unknown): value is RoomDto {
 }
 
 function isPacketPendingIdentityName(_roomId: string, roomName: string, identityName: string): boolean {
-  const prefix = 'ours-cowork:';
+  const prefix = 'cowork:';
   const titleBudget = 64 - Array.from(prefix).length;
   return identityName === `${prefix}${Array.from(roomName).slice(0, titleBudget).join('')}`;
 }
@@ -480,7 +484,7 @@ function isThreadRoot(value: unknown): value is ThreadRootDto {
   const ids = new Set<string>(), identities = new Set<string>();
   for (const member of value.members) {
     if (!isRecord(member) || !hasExactKeys(member, ['identity', 'participant_id']) || !isLowerCrockfordUlid(member.participant_id)
-      || typeof member.identity !== 'string' || !CANONICAL_CONTAINER_ID.test(member.identity)
+      || typeof member.identity !== 'string' || !isCanonicalAddress(member.identity)
       || ids.has(member.participant_id) || identities.has(member.identity)) return false;
     ids.add(member.participant_id); identities.add(member.identity);
   }
@@ -700,7 +704,7 @@ function isRuntimeCommandGrantList(value: unknown): value is RuntimeCommandGrant
     if (!isRecord(grant)
       || !hasExactKeys(grant, ['caller_cid', 'command'])
       || typeof grant.caller_cid !== 'string'
-      || !CANONICAL_CONTAINER_ID.test(grant.caller_cid)
+      || !isCanonicalAddress(grant.caller_cid)
       || (grant.command !== 'list-members' && grant.command !== 'remove-member')) return false;
     const key = `${grant.caller_cid}\0${grant.command}`;
     if (seen.has(key)) return false;

@@ -5,7 +5,7 @@ import { CoworkApp, type RpcClient } from '../web/src/App';
 import type { ResourceDelivery } from '../web/src/state/poller';
 
 const ID='01jz6y7n8p9q0r1s2t3v4w5x70', AT='2026-08-03T00:00:00.000Z';
-const room={version:1,room_id:ID,room_name:'Files',identity_name:'cowork-files',identity_cid:'cid-room',mission:{goal:'Files',briefing:'Files'},state:'active',invites:[],seats:[],created_at:AT};
+const room={version:1,room_id:ID,room_name:'Files',identity_name:'cowork-files',identity_cid: '1'.repeat(64),mission:{goal:'Files',briefing:'Files'},state:'active',invites:[],seats:[],created_at:AT};
 const file={version:1,room_id:ID,seq:1,record_id:`${ID}:1`,at:AT,kind:'file',file_id:ID,author:{identity:'alice',display_name:'Alice',role:'builder'},filename:'evidence.bin',mime:'application/octet-stream',size:1,sha256:'559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd',recipient_identities:[],source_file_id:1};
 const originalCreate = Object.getOwnPropertyDescriptor(URL, 'createObjectURL');
 const originalRevoke = Object.getOwnPropertyDescriptor(URL, 'revokeObjectURL');

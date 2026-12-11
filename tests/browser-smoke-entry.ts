@@ -43,13 +43,15 @@ function resolveChromeExecutable() {
   throw new Error('system Chrome is required for test:browser; set COWORK_CHROME_PATH or install google-chrome/chromium (no browser download is performed)');
 }
 
+const BROWSER_PARTICIPANT = `Browser Participant@${'B'.repeat(64)}`;
+
 function makeRoom(roomId = ROOM_ID, roomName = 'Browser room') {
   return {
     version: 1,
     room_id: roomId,
     room_name: roomName,
-    identity_name: `${roomName} identity`,
-    identity_cid: `browser-room-cid-${roomId.at(-1)}`,
+    identity_name: `cowork:${roomName}`,
+    identity_cid: 'A'.repeat(64),
     mission: { goal: 'Browser release proof', briefing: 'Exercise the shipped console.' },
     state: 'provisioning',
     invites: [],
@@ -75,7 +77,7 @@ function fakeService() {
         fileRecord(room, 2, 'evidence.html', 'QQ==', SHA_A),
         {
           version: 1, room_id: room.room_id, seq: 3, record_id: `${room.room_id}:3`, at: CREATED_AT,
-          kind: 'relay_intent', file_id: '01jz6y7n8p9q0r1s2t3v4w5x72', recipient_identity: 'browser-participant-cid',
+          kind: 'relay_intent', file_id: '01jz6y7n8p9q0r1s2t3v4w5x72', recipient_identity: BROWSER_PARTICIPANT,
         },
         messageRecord(room, 4, 'After attachment'),
         fileRecord(room, 5, 'evidence.html', 'QQ==', SHA_A),
@@ -98,9 +100,9 @@ function fakeService() {
       };
       const room = rooms.find((candidate) => candidate.room_id === roomId);
       assert(room);
-      room.invites = [{ ...invite, accepted_cids: ['browser-participant-cid'], state: 'consumed' }];
+      room.invites = [{ ...invite, accepted_cids: [BROWSER_PARTICIPANT], state: 'consumed' }];
       room.seats = [{
-        identity: 'browser-participant-cid',
+        identity: BROWSER_PARTICIPANT,
         display_name: 'Browser Participant',
         role: input.role,
         invite_id: invite.invite_id,
@@ -144,8 +146,8 @@ function messageRecord(room, seq, text, roomVoice = false) {
     version: 1, room_id: room.room_id, seq, record_id: `${room.room_id}:${seq}`, at: CREATED_AT,
     kind: 'message', message_id: MESSAGE_ID,
     author: roomVoice
-      ? { identity: room.identity_cid, display_name: room.identity_name, role: 'room' }
-      : { identity: 'browser-participant-cid', display_name: 'Browser Participant', role: 'reviewer' },
+      ? { identity: `${room.identity_name}@${room.identity_cid}`, display_name: room.identity_name, role: 'room' }
+      : { identity: BROWSER_PARTICIPANT, display_name: 'Browser Participant', role: 'reviewer' },
     category: 'chat', text, recipient_identities: [],
   };
 }
@@ -154,7 +156,7 @@ function fileRecord(room, seq, filename, dataBase64, sha256) {
   return {
     version: 1, room_id: room.room_id, seq, record_id: `${room.room_id}:${seq}`, at: CREATED_AT,
     kind: 'file', file_id: `01jz6y7n8p9q0r1s2t3v4w5x7${seq}`,
-    author: { identity: 'browser-participant-cid', display_name: 'Browser Participant', role: 'reviewer' },
+    author: { identity: BROWSER_PARTICIPANT, display_name: 'Browser Participant', role: 'reviewer' },
     filename, mime: 'text/html', size: 1, sha256, data_base64: dataBase64,
     recipient_identities: [], source_file_id: seq,
   };

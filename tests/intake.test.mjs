@@ -1,3 +1,4 @@
+import { fixtureAddress } from './fixtures/principal.mjs';
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import test from 'node:test';
@@ -67,7 +68,7 @@ class MemoryStore {
 
 class FakePacket {
   name = `cowork-room-${ROOM_ID}`;
-  cid = 'cid-room';
+  cid = '1'.repeat(64);
   inbox = [];
   fileInbox = [];
   sendCalls = [];
@@ -167,7 +168,7 @@ function room(overrides = {}) {
     room_id: ROOM_ID,
     room_name: 'Release room',
     identity_name: `cowork-room-${ROOM_ID}`,
-    identity_cid: 'cid-room',
+    identity_cid: '1'.repeat(64),
     mission: { goal: 'Ship', briefing: 'Read the mission.', briefing_version: 1 },
     role_briefings: {},
     rest_roles: [],
@@ -177,9 +178,9 @@ function room(overrides = {}) {
     state: 'active',
     invites: [],
     seats: [
-      { identity: 'cid-alice', display_name: 'Alice', role: 'builder', invite_id: 'invite-a', accepted_at: AT, participant_id: '01jz6y7n8p9q0r1s2t3v4w5xa1', state: 'active' },
-      { identity: 'cid-bob', display_name: 'Bob', role: 'reviewer', invite_id: 'invite-b', accepted_at: AT, participant_id: '01jz6y7n8p9q0r1s2t3v4w5xa2', state: 'active' },
-      { identity: 'cid-cara', display_name: 'Cara', role: 'observer', invite_id: 'invite-c', accepted_at: AT, participant_id: '01jz6y7n8p9q0r1s2t3v4w5xa3', state: 'active' },
+      { identity: fixtureAddress('alice'), display_name: 'Alice', role: 'builder', invite_id: 'invite-a', accepted_at: AT, participant_id: '01jz6y7n8p9q0r1s2t3v4w5xa1', state: 'active' },
+      { identity: fixtureAddress('bob'), display_name: 'Bob', role: 'reviewer', invite_id: 'invite-b', accepted_at: AT, participant_id: '01jz6y7n8p9q0r1s2t3v4w5xa2', state: 'active' },
+      { identity: fixtureAddress('cara'), display_name: 'Cara', role: 'observer', invite_id: 'invite-c', accepted_at: AT, participant_id: '01jz6y7n8p9q0r1s2t3v4w5xa3', state: 'active' },
     ],
     created_at: AT,
     activated_at: AT,
@@ -190,7 +191,7 @@ function room(overrides = {}) {
 function incoming(overrides = {}) {
   return {
     msg_id: 7,
-    sender_id: 'cid-alice',
+    sender_id: fixtureAddress('alice'),
     sender_name: 'Untrusted current name',
     text: 'Participant update',
     date: '2026-08-02T10:12:00.000Z',
@@ -203,7 +204,7 @@ function incoming(overrides = {}) {
 function incomingFile(overrides = {}) {
   return {
     file_id: 9,
-    sender_id: 'cid-alice',
+    sender_id: fixtureAddress('alice'),
     sender_name: 'Untrusted current name',
     filename: 'evidence.bin',
     mime: 'application/octet-stream',
@@ -270,16 +271,16 @@ test('broadcast reply references original for A, recipient copy for C, no B echo
   const archive = await f.store.read(ROOM_ID);
   const parent = byKind(archive, 'message')[0];
   const copies = byKind(archive, 'relay_result').filter(r => r.message_id === parent.message_id);
-  const parentB = copies.find(r => r.recipient_identity === 'cid-bob').wire_id;
-  const parentC = copies.find(r => r.recipient_identity === 'cid-cara').wire_id;
+  const parentB = copies.find(r => r.recipient_identity === fixtureAddress('bob')).wire_id;
+  const parentC = copies.find(r => r.recipient_identity === fixtureAddress('cara')).wire_id;
   f.packet.sendCalls.length = 0;
-  f.packet.inbox.push(incoming({ msg_id: 8, sender_id: 'cid-bob',
+  f.packet.inbox.push(incoming({ msg_id: 8, sender_id: fixtureAddress('bob'),
     text: 'B answer', wire_id: 'wire-B-answer', reply_to: { wire_id: parentB } }));
   await f.pump.pump(ROOM_ID);
-  assert.deepEqual(f.packet.sendCalls.map(c => c.recipient).sort(), ['cid-alice', 'cid-cara']);
-  assert.deepEqual(f.packet.sendCalls.find(c => c.recipient === 'cid-alice').replyTo,
+  assert.deepEqual(f.packet.sendCalls.map(c => c.recipient).sort(), [fixtureAddress('alice'), fixtureAddress('cara')]);
+  assert.deepEqual(f.packet.sendCalls.find(c => c.recipient === fixtureAddress('alice')).replyTo,
     { wire_id: 'wire-A-original' });
-  assert.deepEqual(f.packet.sendCalls.find(c => c.recipient === 'cid-cara').replyTo,
+  assert.deepEqual(f.packet.sendCalls.find(c => c.recipient === fixtureAddress('cara')).replyTo,
     { wire_id: parentC });
   assert.equal(byKind(await f.store.read(ROOM_ID), 'message').length, 2);
 });
@@ -294,10 +295,10 @@ test('nested intake replies use the immediate parent copies for every destinatio
   let records = await f.store.read(ROOM_ID);
   const root = byKind(records, 'message')[0];
   const rootResults = byKind(records, 'relay_result').filter(r => r.message_id === root.message_id);
-  const rootB = rootResults.find(r => r.recipient_identity === 'cid-bob').wire_id;
+  const rootB = rootResults.find(r => r.recipient_identity === fixtureAddress('bob')).wire_id;
   f.packet.sendCalls.length = 0;
   f.packet.inbox.push(incoming({
-    msg_id: 8, sender_id: 'cid-bob', text: 'B answers A', wire_id: 'wire-B-original',
+    msg_id: 8, sender_id: fixtureAddress('bob'), text: 'B answers A', wire_id: 'wire-B-original',
     reply_to: { wire_id: rootB, sentence: 4 },
   }));
   await f.pump.pump(ROOM_ID);
@@ -305,20 +306,20 @@ test('nested intake replies use the immediate parent copies for every destinatio
   records = await f.store.read(ROOM_ID);
   const answer = byKind(records, 'message').find(message => message.text === 'B answers A');
   const answerResults = byKind(records, 'relay_result').filter(r => r.message_id === answer.message_id);
-  const answerA = answerResults.find(r => r.recipient_identity === 'cid-alice').wire_id;
-  const answerC = answerResults.find(r => r.recipient_identity === 'cid-cara').wire_id;
+  const answerA = answerResults.find(r => r.recipient_identity === fixtureAddress('alice')).wire_id;
+  const answerC = answerResults.find(r => r.recipient_identity === fixtureAddress('cara')).wire_id;
   assert.deepEqual(answer.source_reply_to, { wire_id: rootB, sentence: 4 });
   f.packet.sendCalls.length = 0;
   f.packet.inbox.push(incoming({
-    msg_id: 9, sender_id: 'cid-alice', text: 'A follows up to B', wire_id: 'wire-A-followup',
+    msg_id: 9, sender_id: fixtureAddress('alice'), text: 'A follows up to B', wire_id: 'wire-A-followup',
     reply_to: { wire_id: answerA },
   }));
   await f.pump.pump(ROOM_ID);
 
-  assert.deepEqual(f.packet.sendCalls.map(call => call.recipient), ['cid-bob', 'cid-cara']);
-  assert.deepEqual(f.packet.sendCalls.find(call => call.recipient === 'cid-bob').replyTo,
+  assert.deepEqual(f.packet.sendCalls.map(call => call.recipient), [fixtureAddress('bob'), fixtureAddress('cara')]);
+  assert.deepEqual(f.packet.sendCalls.find(call => call.recipient === fixtureAddress('bob')).replyTo,
     { wire_id: 'wire-B-original' });
-  assert.deepEqual(f.packet.sendCalls.find(call => call.recipient === 'cid-cara').replyTo,
+  assert.deepEqual(f.packet.sendCalls.find(call => call.recipient === fixtureAddress('cara')).replyTo,
     { wire_id: answerC });
   assert(f.packet.sendCalls.every(call => call.replyTo.sentence === undefined));
 });
@@ -332,13 +333,13 @@ test('two participant answers remain distinct broadcasts against their own paren
   const rootRecords = await f.store.read(ROOM_ID);
   const root = byKind(rootRecords, 'message')[0];
   const rootResults = byKind(rootRecords, 'relay_result').filter(r => r.message_id === root.message_id);
-  const rootB = rootResults.find(r => r.recipient_identity === 'cid-bob').wire_id;
-  const rootC = rootResults.find(r => r.recipient_identity === 'cid-cara').wire_id;
+  const rootB = rootResults.find(r => r.recipient_identity === fixtureAddress('bob')).wire_id;
+  const rootC = rootResults.find(r => r.recipient_identity === fixtureAddress('cara')).wire_id;
 
   f.packet.sendCalls.length = 0;
   f.packet.inbox.push(
-    incoming({ msg_id: 8, sender_id: 'cid-bob', text: 'B answer', wire_id: 'wire-B-answer', reply_to: { wire_id: rootB } }),
-    incoming({ msg_id: 9, sender_id: 'cid-cara', text: 'C answer', wire_id: 'wire-C-answer', reply_to: { wire_id: rootC } }),
+    incoming({ msg_id: 8, sender_id: fixtureAddress('bob'), text: 'B answer', wire_id: 'wire-B-answer', reply_to: { wire_id: rootB } }),
+    incoming({ msg_id: 9, sender_id: fixtureAddress('cara'), text: 'C answer', wire_id: 'wire-C-answer', reply_to: { wire_id: rootC } }),
   );
   await f.pump.pump(ROOM_ID);
 
@@ -348,8 +349,8 @@ test('two participant answers remain distinct broadcasts against their own paren
   assert.deepEqual(answers.map(message => message.source_reply_to.wire_id), [rootB, rootC]);
   const bCalls = f.packet.sendCalls.filter(call => JSON.parse(call.body).text === 'B answer');
   const cCalls = f.packet.sendCalls.filter(call => JSON.parse(call.body).text === 'C answer');
-  assert.deepEqual(bCalls.map(call => call.recipient), ['cid-alice', 'cid-cara']);
-  assert.deepEqual(cCalls.map(call => call.recipient), ['cid-alice', 'cid-bob']);
+  assert.deepEqual(bCalls.map(call => call.recipient), [fixtureAddress('alice'), fixtureAddress('cara')]);
+  assert.deepEqual(cCalls.map(call => call.recipient), [fixtureAddress('alice'), fixtureAddress('bob')]);
   assert.deepEqual(bCalls.map(call => call.replyTo.wire_id), ['wire-A-root', rootC]);
   assert.deepEqual(cCalls.map(call => call.replyTo.wire_id), ['wire-A-root', rootB]);
 });
@@ -363,42 +364,42 @@ test('late participants get an unthreaded body and a removed parent author gets 
   const parentRows = await f.store.read(ROOM_ID);
   const parent = byKind(parentRows, 'message')[0];
   const results = byKind(parentRows, 'relay_result').filter(r => r.message_id === parent.message_id);
-  const rootB = results.find(r => r.recipient_identity === 'cid-bob').wire_id;
-  const rootC = results.find(r => r.recipient_identity === 'cid-cara').wire_id;
-  f.store.rooms.get(ROOM_ID).seats.push(activeSeat('cid-dana', 'Dana', 'tester', 'd1'));
+  const rootB = results.find(r => r.recipient_identity === fixtureAddress('bob')).wire_id;
+  const rootC = results.find(r => r.recipient_identity === fixtureAddress('cara')).wire_id;
+  f.store.rooms.get(ROOM_ID).seats.push(activeSeat(fixtureAddress('dana'), 'Dana', 'tester', 'd1'));
 
   f.packet.sendCalls.length = 0;
   f.packet.afterConsume = async ({ consumed }) => {
     if (!consumed.includes(8)) return;
     const current = f.store.rooms.get(ROOM_ID);
     current.membership_epoch += 1;
-    current.seats = current.seats.map(seat => seat.identity === 'cid-alice'
+    current.seats = current.seats.map(seat => seat.identity === fixtureAddress('alice')
       ? { ...seat, state: 'removed', removed_at: AT, removed_epoch: current.membership_epoch }
       : seat);
   };
   f.packet.inbox.push(incoming({
-    msg_id: 8, sender_id: 'cid-bob', text: 'Answer after membership change',
+    msg_id: 8, sender_id: fixtureAddress('bob'), text: 'Answer after membership change',
     wire_id: 'wire-B-answer', reply_to: { wire_id: rootB },
   }));
   await f.pump.pump(ROOM_ID);
 
-  assert.deepEqual(f.packet.sendCalls.map(call => call.recipient), ['cid-cara', 'cid-dana']);
+  assert.deepEqual(f.packet.sendCalls.map(call => call.recipient), [fixtureAddress('cara'), fixtureAddress('dana')]);
   assert.deepEqual(f.packet.sendCalls[0].replyTo, { wire_id: rootC });
   assert.equal('replyTo' in f.packet.sendCalls[1], false);
   const answer = byKind(await f.store.read(ROOM_ID), 'message').find(message => message.text === 'Answer after membership change');
   const answerResults = byKind(await f.store.read(ROOM_ID), 'relay_result')
     .filter(result => result.message_id === answer.message_id);
-  assert.deepEqual(answer.recipient_identities, ['cid-alice', 'cid-cara', 'cid-dana']);
-  assert.equal(answerResults.find(result => result.recipient_identity === 'cid-alice').status,
+  assert.deepEqual(answer.recipient_identities, [fixtureAddress('alice'), fixtureAddress('cara'), fixtureAddress('dana')]);
+  assert.equal(answerResults.find(result => result.recipient_identity === fixtureAddress('alice')).status,
     'skipped_removed');
 });
 
 test('valid parent keeps legacy per-destination fallback while unknown target is privately refused', async () => {
   const f = fixture();
-  f.store.rooms.get(ROOM_ID).seats.push(activeSeat('cid-dana', 'Dana', 'tester', 'd1'));
+  f.store.rooms.get(ROOM_ID).seats.push(activeSeat(fixtureAddress('dana'), 'Dana', 'tester', 'd1'));
   f.packet.nextSend = (recipient, body) => {
     const text = JSON.parse(body).text;
-    if (text === 'Participant update' && recipient === 'cid-dana') return { status: 'send_failed' };
+    if (text === 'Participant update' && recipient === fixtureAddress('dana')) return { status: 'send_failed' };
     return { status: 'queued', wire_id: `${text}:${recipient}` };
   };
   f.packet.inbox.push(incoming({ wire_id: 'wire-A-root' }));
@@ -406,22 +407,22 @@ test('valid parent keeps legacy per-destination fallback while unknown target is
   const parentRows = await f.store.read(ROOM_ID);
   const parent = byKind(parentRows, 'message')[0];
   const parentResults = byKind(parentRows, 'relay_result').filter(r => r.message_id === parent.message_id);
-  const rootB = parentResults.find(r => r.recipient_identity === 'cid-bob').wire_id;
+  const rootB = parentResults.find(r => r.recipient_identity === fixtureAddress('bob')).wire_id;
 
   f.packet.sendCalls.length = 0;
   f.packet.inbox.push(
-    incoming({ msg_id: 8, sender_id: 'cid-bob', text: 'Known parent', wire_id: 'wire-B-known', reply_to: { wire_id: rootB } }),
-    incoming({ msg_id: 9, sender_id: 'cid-bob', text: 'Unknown parent', wire_id: 'wire-B-unknown', reply_to: { wire_id: 'unrecorded-wire' } }),
+    incoming({ msg_id: 8, sender_id: fixtureAddress('bob'), text: 'Known parent', wire_id: 'wire-B-known', reply_to: { wire_id: rootB } }),
+    incoming({ msg_id: 9, sender_id: fixtureAddress('bob'), text: 'Unknown parent', wire_id: 'wire-B-unknown', reply_to: { wire_id: 'unrecorded-wire' } }),
   );
   await f.pump.pump(ROOM_ID);
 
   const known = f.packet.sendCalls.filter(call => JSON.parse(call.body).text === 'Known parent');
   const unknown = f.packet.sendCalls.filter(call => JSON.parse(call.body).text === 'Unknown parent');
-  assert.deepEqual(known.map(call => call.recipient), ['cid-alice', 'cid-cara', 'cid-dana']);
-  assert.deepEqual(known.find(call => call.recipient === 'cid-alice').replyTo, { wire_id: 'wire-A-root' });
-  assert.equal('replyTo' in known.find(call => call.recipient === 'cid-dana'), false);
+  assert.deepEqual(known.map(call => call.recipient), [fixtureAddress('alice'), fixtureAddress('cara'), fixtureAddress('dana')]);
+  assert.deepEqual(known.find(call => call.recipient === fixtureAddress('alice')).replyTo, { wire_id: 'wire-A-root' });
+  assert.equal('replyTo' in known.find(call => call.recipient === fixtureAddress('dana')), false);
   assert.deepEqual(unknown, []);
-  assert.equal(f.packet.sendCalls.filter(call => JSON.parse(call.body).text === 'reply_target_unavailable')[0].recipient, 'cid-bob');
+  assert.equal(f.packet.sendCalls.filter(call => JSON.parse(call.body).text === 'reply_target_unavailable')[0].recipient, fixtureAddress('bob'));
   const archivedUnknown = byKind(await f.store.read(ROOM_ID), 'message')
     .find(message => message.text === 'Unknown parent');
   assert.equal(archivedUnknown, undefined);
@@ -434,53 +435,53 @@ test('a conflicting destination wire is omitted while another destination keeps 
   const records = [
     {
       version: 1, kind: 'message', room_id: ROOM_ID, seq: 1, record_id: `${ROOM_ID}:1`, at: AT,
-      message_id: firstId, author: { identity: 'cid-alice', display_name: 'Alice', role: 'builder' },
+      message_id: firstId, author: { identity: fixtureAddress('alice'), display_name: 'Alice', role: 'builder' },
       category: 'chat', text: 'First parent', source_wire_id: 'wire-A-first',
-      recipient_identities: ['cid-bob', 'cid-cara'],
+      recipient_identities: [fixtureAddress('bob'), fixtureAddress('cara')],
     },
     { version: 1, kind: 'relay_intent', room_id: ROOM_ID, seq: 2, record_id: `${ROOM_ID}:2`, at: AT,
-      message_id: firstId, recipient_identity: 'cid-bob' },
+      message_id: firstId, recipient_identity: fixtureAddress('bob') },
     { version: 1, kind: 'relay_result', room_id: ROOM_ID, seq: 3, record_id: `${ROOM_ID}:3`, at: AT,
-      intent_record_id: `${ROOM_ID}:2`, message_id: firstId, recipient_identity: 'cid-bob',
+      intent_record_id: `${ROOM_ID}:2`, message_id: firstId, recipient_identity: fixtureAddress('bob'),
       status: 'queued', wire_id: 'wire-first-bob' },
     { version: 1, kind: 'relay_intent', room_id: ROOM_ID, seq: 4, record_id: `${ROOM_ID}:4`, at: AT,
-      message_id: firstId, recipient_identity: 'cid-cara' },
+      message_id: firstId, recipient_identity: fixtureAddress('cara') },
     { version: 1, kind: 'relay_result', room_id: ROOM_ID, seq: 5, record_id: `${ROOM_ID}:5`, at: AT,
-      intent_record_id: `${ROOM_ID}:4`, message_id: firstId, recipient_identity: 'cid-cara',
+      intent_record_id: `${ROOM_ID}:4`, message_id: firstId, recipient_identity: fixtureAddress('cara'),
       status: 'queued', wire_id: 'wire-shared-cara' },
     {
       version: 1, kind: 'message', room_id: ROOM_ID, seq: 6, record_id: `${ROOM_ID}:6`, at: AT,
-      message_id: otherId, author: { identity: 'cid-bob', display_name: 'Bob', role: 'reviewer' },
+      message_id: otherId, author: { identity: fixtureAddress('bob'), display_name: 'Bob', role: 'reviewer' },
       category: 'chat', text: 'Other parent', source_wire_id: 'wire-B-other',
-      recipient_identities: ['cid-cara'],
+      recipient_identities: [fixtureAddress('cara')],
     },
     { version: 1, kind: 'relay_intent', room_id: ROOM_ID, seq: 7, record_id: `${ROOM_ID}:7`, at: AT,
-      message_id: otherId, recipient_identity: 'cid-cara' },
+      message_id: otherId, recipient_identity: fixtureAddress('cara') },
     { version: 1, kind: 'relay_result', room_id: ROOM_ID, seq: 8, record_id: `${ROOM_ID}:8`, at: AT,
-      intent_record_id: `${ROOM_ID}:7`, message_id: otherId, recipient_identity: 'cid-cara',
+      intent_record_id: `${ROOM_ID}:7`, message_id: otherId, recipient_identity: fixtureAddress('cara'),
       status: 'queued', wire_id: 'wire-shared-cara' },
   ];
   const f = fixture({ records });
   f.packet.inbox.push(incoming({
-    sender_id: 'cid-bob', wire_id: 'wire-B-child', text: 'Child of first parent',
+    sender_id: fixtureAddress('bob'), wire_id: 'wire-B-child', text: 'Child of first parent',
     reply_to: { wire_id: 'wire-first-bob' },
   }));
   await f.pump.pump(ROOM_ID);
 
   const calls = f.packet.sendCalls.filter(call => JSON.parse(call.body).text === 'Child of first parent');
-  assert.deepEqual(calls.map(call => call.recipient), ['cid-alice', 'cid-cara']);
+  assert.deepEqual(calls.map(call => call.recipient), [fixtureAddress('alice'), fixtureAddress('cara')]);
   assert.deepEqual(calls[0].replyTo, { wire_id: 'wire-A-first' });
   assert.equal('replyTo' in calls[1], false);
 
   f.packet.sendCalls.length = 0;
   f.packet.inbox.push(incoming({
-    msg_id: 8, sender_id: 'cid-cara', wire_id: 'wire-C-child', text: 'Ambiguous child',
+    msg_id: 8, sender_id: fixtureAddress('cara'), wire_id: 'wire-C-child', text: 'Ambiguous child',
     reply_to: { wire_id: 'wire-shared-cara' },
   }));
   await f.pump.pump(ROOM_ID);
   const ambiguous = f.packet.sendCalls.filter(call => JSON.parse(call.body).text === 'Ambiguous child');
   assert.deepEqual(ambiguous, []);
-  assert.deepEqual(f.packet.sendCalls.map(call => call.recipient), ['cid-cara']);
+  assert.deepEqual(f.packet.sendCalls.map(call => call.recipient), [fixtureAddress('cara')]);
   assert.equal(JSON.parse(f.packet.sendCalls[0].body).text, 'reply_target_unavailable');
   const archived = byKind(await f.store.read(ROOM_ID), 'message')
     .find(message => message.text === 'Ambiguous child');
@@ -495,18 +496,18 @@ test('answers to a room-authored parent use participant copies and never self-se
   const parent = await f.service.postMessage(ROOM_ID, { text: 'Room direction' });
   const records = await f.store.read(ROOM_ID);
   const results = byKind(records, 'relay_result').filter(result => result.message_id === parent.message_id);
-  const parentB = results.find(result => result.recipient_identity === 'cid-bob').wire_id;
-  const parentA = results.find(result => result.recipient_identity === 'cid-alice').wire_id;
-  const parentC = results.find(result => result.recipient_identity === 'cid-cara').wire_id;
+  const parentB = results.find(result => result.recipient_identity === fixtureAddress('bob')).wire_id;
+  const parentA = results.find(result => result.recipient_identity === fixtureAddress('alice')).wire_id;
+  const parentC = results.find(result => result.recipient_identity === fixtureAddress('cara')).wire_id;
 
   f.packet.sendCalls.length = 0;
   f.packet.inbox.push(incoming({
-    sender_id: 'cid-bob', wire_id: 'wire-B-answer', text: 'Reply to room', reply_to: { wire_id: parentB },
+    sender_id: fixtureAddress('bob'), wire_id: 'wire-B-answer', text: 'Reply to room', reply_to: { wire_id: parentB },
   }));
   await f.pump.pump(ROOM_ID);
-  assert.deepEqual(f.packet.sendCalls.map(call => call.recipient), ['cid-alice', 'cid-cara']);
+  assert.deepEqual(f.packet.sendCalls.map(call => call.recipient), [fixtureAddress('alice'), fixtureAddress('cara')]);
   assert.deepEqual(f.packet.sendCalls.map(call => call.replyTo.wire_id), [parentA, parentC]);
-  assert(f.packet.sendCalls.every(call => call.recipient !== 'cid-room'));
+  assert(f.packet.sendCalls.every(call => call.recipient !== '1'.repeat(64)));
 });
 
 test('restart intake drains legacy invalid file metadata without archiving it or blocking later files', async () => {
@@ -542,10 +543,10 @@ test('participant files archive bytes before consume and relay a readable notice
   assert.equal(file.mime, 'application/octet-stream');
   assert.equal(file.size, 4);
   assert.equal(file.data_base64, Buffer.from([0, 1, 2, 255]).toString('base64'));
-  assert.deepEqual(file.author, { identity: 'cid-alice', display_name: 'Alice', role: 'builder' });
-  assert.deepEqual(file.recipient_identities, ['cid-bob', 'cid-cara']);
+  assert.deepEqual(file.author, { identity: fixtureAddress('alice'), display_name: 'Alice', role: 'builder' });
+  assert.deepEqual(file.recipient_identities, [fixtureAddress('bob'), fixtureAddress('cara')]);
   assert.deepEqual(f.packet.consumeFileCalls, [[9]]);
-  assert.deepEqual(f.packet.sendFileCalls.map((call) => call.recipient), ['cid-bob', 'cid-cara']);
+  assert.deepEqual(f.packet.sendFileCalls.map((call) => call.recipient), [fixtureAddress('bob'), fixtureAddress('cara')]);
   assert(f.packet.sendFileCalls.every((call) => call.data.equals(Buffer.from([0, 1, 2, 255]))));
   assert.deepEqual(byKind(records, 'relay_intent').map((intent) => intent.file_id), [file.file_id, file.file_id]);
   assert.deepEqual(byKind(records, 'relay_result').map((result) => ({
@@ -558,10 +559,10 @@ test('participant files archive bytes before consume and relay a readable notice
     { file_id: file.file_id, status: 'queued', wire_id: 'wire-file-out', metadata_wire_id: 'wire-out' },
   ]);
   assert.deepEqual(sends, [
-    ['notice', 'cid-bob', 'Alice sent a file'],
-    ['file', 'cid-bob'],
-    ['notice', 'cid-cara', 'Alice sent a file'],
-    ['file', 'cid-cara'],
+    ['notice', fixtureAddress('bob'), 'Alice sent a file'],
+    ['file', fixtureAddress('bob')],
+    ['notice', fixtureAddress('cara'), 'Alice sent a file'],
+    ['file', fixtureAddress('cara')],
   ]);
   const notice = JSON.parse(f.packet.sendCalls[0].body);
   assert.deepEqual(notice, {
@@ -570,7 +571,7 @@ test('participant files archive bytes before consume and relay a readable notice
     room_id: ROOM_ID,
     room_name: 'Release room',
     message_id: file.file_id,
-    author: { identity: room().identity_cid, display_name: room().identity_name, role: 'room' },
+    author: { identity: fixtureAddress(room().identity_name, room().identity_cid), display_name: room().identity_name, role: 'room' },
     text: 'Alice sent a file',
     at: file.at,
   });
@@ -587,24 +588,24 @@ test('file reply sends notice and bytes with each recipient parent reference', a
   const archive = await f.store.read(ROOM_ID);
   const parent = byKind(archive, 'message')[0];
   const copies = byKind(archive, 'relay_result').filter(r => r.message_id === parent.message_id);
-  const parentB = copies.find(r => r.recipient_identity === 'cid-bob').wire_id;
-  const parentC = copies.find(r => r.recipient_identity === 'cid-cara').wire_id;
+  const parentB = copies.find(r => r.recipient_identity === fixtureAddress('bob')).wire_id;
+  const parentC = copies.find(r => r.recipient_identity === fixtureAddress('cara')).wire_id;
   f.packet.sendCalls.length = 0;
   f.packet.sendFileCalls.length = 0;
 
-  f.packet.fileInbox.push(incomingFile({ sender_id: 'cid-bob', wire_id: 'wire-B-file-answer',
+  f.packet.fileInbox.push(incomingFile({ sender_id: fixtureAddress('bob'), wire_id: 'wire-B-file-answer',
     reply_to: { wire_id: parentB, sentence: 3 } }));
   await f.pump.pump(ROOM_ID);
 
   const storedReplyFile = byKind(await f.store.read(ROOM_ID), 'file')
     .find(file => file.source_wire_id === 'wire-B-file-answer');
   assert.deepEqual(storedReplyFile.source_reply_to, { wire_id: parentB, sentence: 3 });
-  assert.deepEqual(f.packet.sendCalls.map(c => c.recipient), ['cid-alice', 'cid-cara']);
-  assert.deepEqual(f.packet.sendFileCalls.map(c => c.recipient), ['cid-alice', 'cid-cara']);
+  assert.deepEqual(f.packet.sendCalls.map(c => c.recipient), [fixtureAddress('alice'), fixtureAddress('cara')]);
+  assert.deepEqual(f.packet.sendFileCalls.map(c => c.recipient), [fixtureAddress('alice'), fixtureAddress('cara')]);
   for (const calls of [f.packet.sendCalls, f.packet.sendFileCalls]) {
-    assert.deepEqual(calls.find(c => c.recipient === 'cid-alice').replyTo,
+    assert.deepEqual(calls.find(c => c.recipient === fixtureAddress('alice')).replyTo,
       { wire_id: 'wire-A-original' });
-    assert.deepEqual(calls.find(c => c.recipient === 'cid-cara').replyTo,
+    assert.deepEqual(calls.find(c => c.recipient === fixtureAddress('cara')).replyTo,
       { wire_id: parentC });
     assert(calls.every(call => call.replyTo.sentence === undefined));
   }
@@ -613,7 +614,7 @@ test('file reply sends notice and bytes with each recipient parent reference', a
 test('binary and notice replies resolve one file and use the earliest recipient result fallback', async () => {
   const f = fixture();
   f.packet.nextSend = (recipient) => ({ status: 'queued', wire_id: `notice-${recipient}` });
-  f.packet.nextSendFile = (recipient) => recipient === 'cid-cara'
+  f.packet.nextSendFile = (recipient) => recipient === fixtureAddress('cara')
     ? { status: 'queued' }
     : { status: 'queued', wire_id: `binary-${recipient}` };
   f.packet.fileInbox.push(incomingFile({ wire_id: 'wire-A-file-original' }));
@@ -622,19 +623,19 @@ test('binary and notice replies resolve one file and use the earliest recipient 
   let records = await f.store.read(ROOM_ID);
   const file = byKind(records, 'file')[0];
   const initial = byKind(records, 'relay_result').filter(result => result.file_id === file.file_id);
-  const bResult = initial.find(result => result.recipient_identity === 'cid-bob');
-  const cResult = initial.find(result => result.recipient_identity === 'cid-cara');
+  const bResult = initial.find(result => result.recipient_identity === fixtureAddress('bob'));
+  const cResult = initial.find(result => result.recipient_identity === fixtureAddress('cara'));
   assert.equal(cResult.wire_id, undefined);
-  assert.equal(cResult.metadata_wire_id, 'notice-cid-cara');
+  assert.equal(cResult.metadata_wire_id, fixtureAddress('notice-cara'));
 
   const laterIntent = await f.store.append(ROOM_ID, {
     version: 1, kind: 'relay_intent', room_id: ROOM_ID, at: AT,
-    file_id: file.file_id, recipient_identity: 'cid-cara',
+    file_id: file.file_id, recipient_identity: fixtureAddress('cara'),
   });
   await f.store.append(ROOM_ID, {
     version: 1, kind: 'relay_result', room_id: ROOM_ID, at: AT,
     intent_record_id: laterIntent.record_id, file_id: file.file_id,
-    recipient_identity: 'cid-cara', status: 'queued', wire_id: 'later-binary-cara',
+    recipient_identity: fixtureAddress('cara'), status: 'queued', wire_id: 'later-binary-cara',
     metadata_wire_id: 'later-notice-cara',
   });
 
@@ -644,20 +645,20 @@ test('binary and notice replies resolve one file and use the earliest recipient 
     status: 'queued', wire_id: `${JSON.parse(body).text}:${recipient}`,
   });
   f.packet.inbox.push(
-    incoming({ msg_id: 10, sender_id: 'cid-bob', text: 'Reply to binary', wire_id: 'wire-B-binary-answer',
+    incoming({ msg_id: 10, sender_id: fixtureAddress('bob'), text: 'Reply to binary', wire_id: 'wire-B-binary-answer',
       reply_to: { wire_id: bResult.wire_id } }),
-    incoming({ msg_id: 11, sender_id: 'cid-bob', text: 'Reply to notice', wire_id: 'wire-B-notice-answer',
+    incoming({ msg_id: 11, sender_id: fixtureAddress('bob'), text: 'Reply to notice', wire_id: 'wire-B-notice-answer',
       reply_to: { wire_id: bResult.metadata_wire_id } }),
   );
   await f.pump.pump(ROOM_ID);
 
   for (const text of ['Reply to binary', 'Reply to notice']) {
     const calls = f.packet.sendCalls.filter(call => JSON.parse(call.body).text === text);
-    assert.deepEqual(calls.map(call => call.recipient), ['cid-alice', 'cid-cara']);
-    assert.deepEqual(calls.find(call => call.recipient === 'cid-alice').replyTo,
+    assert.deepEqual(calls.map(call => call.recipient), [fixtureAddress('alice'), fixtureAddress('cara')]);
+    assert.deepEqual(calls.find(call => call.recipient === fixtureAddress('alice')).replyTo,
       { wire_id: 'wire-A-file-original' });
-    assert.deepEqual(calls.find(call => call.recipient === 'cid-cara').replyTo,
-      { wire_id: 'notice-cid-cara' });
+    assert.deepEqual(calls.find(call => call.recipient === fixtureAddress('cara')).replyTo,
+      { wire_id: fixtureAddress('notice-cara') });
   }
   records = await f.store.read(ROOM_ID);
   assert.deepEqual(byKind(records, 'message').map(message => message.source_reply_to.wire_id),
@@ -665,15 +666,15 @@ test('binary and notice replies resolve one file and use the earliest recipient 
 
   f.packet.sendCalls.length = 0;
   f.packet.inbox.push(incoming({
-    msg_id: 12, sender_id: 'cid-cara', text: 'C replies to its notice', wire_id: 'wire-C-answer',
+    msg_id: 12, sender_id: fixtureAddress('cara'), text: 'C replies to its notice', wire_id: 'wire-C-answer',
     reply_to: { wire_id: cResult.metadata_wire_id },
   }));
   await f.pump.pump(ROOM_ID);
   const cReply = f.packet.sendCalls.filter(call => JSON.parse(call.body).text === 'C replies to its notice');
-  assert.deepEqual(cReply.map(call => call.recipient), ['cid-alice', 'cid-bob']);
-  assert.deepEqual(cReply.find(call => call.recipient === 'cid-alice').replyTo,
+  assert.deepEqual(cReply.map(call => call.recipient), [fixtureAddress('alice'), fixtureAddress('bob')]);
+  assert.deepEqual(cReply.find(call => call.recipient === fixtureAddress('alice')).replyTo,
     { wire_id: 'wire-A-file-original' });
-  assert.deepEqual(cReply.find(call => call.recipient === 'cid-bob').replyTo,
+  assert.deepEqual(cReply.find(call => call.recipient === fixtureAddress('bob')).replyTo,
     { wire_id: bResult.wire_id });
 });
 
@@ -742,19 +743,19 @@ test('a file intent frozen before seat removal resolves skipped_removed without 
 
   const changed = await f.store.load(ROOM_ID);
   changed.membership_epoch += 1;
-  changed.seats = changed.seats.map((seat) => seat.identity === 'cid-bob'
+  changed.seats = changed.seats.map((seat) => seat.identity === fixtureAddress('bob')
     ? { ...seat, state: 'removed', removed_at: AT, removed_epoch: changed.membership_epoch }
     : seat);
   await f.store.save(changed);
   f.packet.beforeConsumeFile = undefined;
 
   await f.pump.pump(ROOM_ID);
-  assert.deepEqual(f.packet.sendCalls.map((call) => call.recipient), ['cid-cara']);
-  assert.deepEqual(f.packet.sendFileCalls.map((call) => call.recipient), ['cid-cara']);
+  assert.deepEqual(f.packet.sendCalls.map((call) => call.recipient), [fixtureAddress('cara')]);
+  assert.deepEqual(f.packet.sendFileCalls.map((call) => call.recipient), [fixtureAddress('cara')]);
   const results = byKind(await f.store.read(ROOM_ID), 'relay_result');
   assert.deepEqual(
     results.map((result) => [result.recipient_identity, result.status]).sort(),
-    [['cid-bob', 'skipped_removed'], ['cid-cara', 'queued']],
+    [[fixtureAddress('bob'), 'skipped_removed'], [fixtureAddress('cara'), 'queued']],
   );
   await f.pump.resumePending(ROOM_ID);
   assert.equal(f.packet.sendFileCalls.length, 1, 'terminal skip and queue results suppress every later retry');
@@ -775,11 +776,11 @@ test('anonymous file notices use only the stored alias and never leak real seat 
   f.packet.fileInbox.push(incomingFile());
   await f.pump.pump(ROOM_ID);
   const [file] = byKind(await f.store.read(ROOM_ID), 'file');
-  assert.equal(file.author.identity, 'cid-alice');
+  assert.equal(file.author.identity, fixtureAddress('alice'));
   assert.equal(file.author_alias.alias, 'builder #1');
   for (const call of f.packet.sendCalls.map((send) => send.body)) {
     const bytes = Buffer.from(call, 'utf8');
-    for (const leak of ['cid-alice', 'Alice', 'cid-bob', 'cid-cara', 'Untrusted current name']) {
+    for (const leak of [fixtureAddress('alice'), 'Alice', fixtureAddress('bob'), fixtureAddress('cara'), 'Untrusted current name']) {
       assert.equal(bytes.includes(leak), false, `${leak} leaked into file metadata`);
     }
   }
@@ -787,7 +788,7 @@ test('anonymous file notices use only the stored alias and never leak real seat 
   assert.equal(notice.kind, 'room_msg');
   assert.equal(notice.text, 'builder #1 sent a file');
   assert.deepEqual(notice.author, {
-    identity: anonymousRoom().identity_cid,
+    identity: fixtureAddress(anonymousRoom().identity_name, anonymousRoom().identity_cid),
     display_name: anonymousRoom().identity_name,
     role: 'room',
   });
@@ -805,13 +806,13 @@ test('canonical JSON recursively sorts keys and participant fan-out excludes its
 
   const records = await f.store.read(ROOM_ID);
   const [message] = byKind(records, 'message');
-  assert.deepEqual(message.author, { identity: 'cid-alice', display_name: 'Alice', role: 'builder' });
+  assert.deepEqual(message.author, { identity: fixtureAddress('alice'), display_name: 'Alice', role: 'builder' });
   assert.equal(message.source_msg_id, 7);
   assert.equal(message.source_wire_id, 'wire-in-7');
-  assert.deepEqual(message.recipient_identities, ['cid-bob', 'cid-cara']);
-  assert.deepEqual(byKind(records, 'relay_intent').map((record) => record.recipient_identity), ['cid-bob', 'cid-cara']);
+  assert.deepEqual(message.recipient_identities, [fixtureAddress('bob'), fixtureAddress('cara')]);
+  assert.deepEqual(byKind(records, 'relay_intent').map((record) => record.recipient_identity), [fixtureAddress('bob'), fixtureAddress('cara')]);
   assert.deepEqual(f.packet.consumeCalls, [[7]]);
-  assert.deepEqual(f.packet.sendCalls.map((call) => call.recipient), ['cid-bob', 'cid-cara']);
+  assert.deepEqual(f.packet.sendCalls.map((call) => call.recipient), [fixtureAddress('bob'), fixtureAddress('cara')]);
   const results = byKind(records, 'relay_result');
   assert.equal(results.length, 2);
   assert.deepEqual(results.map(({ status, wire_id }) => ({ status, wire_id })), [
@@ -958,9 +959,9 @@ test('crash after transport acceptance and before result fsync resends one stabl
 
   f.packet.sendCalls.length = 0;
   f.packet.inbox.push(
-    incoming({ msg_id: 8, sender_id: 'cid-bob', text: 'Reply to unrecorded attempt',
+    incoming({ msg_id: 8, sender_id: fixtureAddress('bob'), text: 'Reply to unrecorded attempt',
       wire_id: 'wire-B-unknown', reply_to: { wire_id: 'wire-attempt-1' } }),
-    incoming({ msg_id: 9, sender_id: 'cid-bob', text: 'Reply to durable attempt',
+    incoming({ msg_id: 9, sender_id: fixtureAddress('bob'), text: 'Reply to durable attempt',
       wire_id: 'wire-B-known', reply_to: { wire_id: 'wire-attempt-2' } }),
   );
   await restarted.pump(ROOM_ID);
@@ -997,64 +998,64 @@ test('late parent evidence affects only a pending attempt and never replays deli
     {
       version: 1, kind: 'message', room_id: ROOM_ID, seq: 1, record_id: `${ROOM_ID}:1`, at: AT,
       message_id: parentId,
-      author: { identity: 'cid-alice', display_name: 'Alice', role: 'builder' },
+      author: { identity: fixtureAddress('alice'), display_name: 'Alice', role: 'builder' },
       category: 'chat', text: 'Earlier parent', source_msg_id: 6, source_wire_id: 'wire-A-parent',
-      recipient_identities: ['cid-bob', 'cid-cara', 'cid-dana'],
+      recipient_identities: [fixtureAddress('bob'), fixtureAddress('cara'), fixtureAddress('dana')],
     },
     { version: 1, kind: 'relay_intent', room_id: ROOM_ID, seq: 2, record_id: `${ROOM_ID}:2`, at: AT,
-      message_id: parentId, recipient_identity: 'cid-bob' },
+      message_id: parentId, recipient_identity: fixtureAddress('bob') },
     { version: 1, kind: 'relay_result', room_id: ROOM_ID, seq: 3, record_id: `${ROOM_ID}:3`, at: AT,
-      intent_record_id: `${ROOM_ID}:2`, message_id: parentId, recipient_identity: 'cid-bob',
+      intent_record_id: `${ROOM_ID}:2`, message_id: parentId, recipient_identity: fixtureAddress('bob'),
       status: 'queued', wire_id: 'wire-parent-bob' },
     { version: 1, kind: 'relay_intent', room_id: ROOM_ID, seq: 4, record_id: `${ROOM_ID}:4`, at: AT,
-      message_id: parentId, recipient_identity: 'cid-cara' },
+      message_id: parentId, recipient_identity: fixtureAddress('cara') },
     { version: 1, kind: 'relay_result', room_id: ROOM_ID, seq: 5, record_id: `${ROOM_ID}:5`, at: AT,
-      intent_record_id: `${ROOM_ID}:4`, message_id: parentId, recipient_identity: 'cid-cara',
+      intent_record_id: `${ROOM_ID}:4`, message_id: parentId, recipient_identity: fixtureAddress('cara'),
       status: 'send_failed' },
     { version: 1, kind: 'relay_intent', room_id: ROOM_ID, seq: 6, record_id: `${ROOM_ID}:6`, at: AT,
-      message_id: parentId, recipient_identity: 'cid-dana' },
+      message_id: parentId, recipient_identity: fixtureAddress('dana') },
     { version: 1, kind: 'relay_result', room_id: ROOM_ID, seq: 7, record_id: `${ROOM_ID}:7`, at: AT,
-      intent_record_id: `${ROOM_ID}:6`, message_id: parentId, recipient_identity: 'cid-dana',
+      intent_record_id: `${ROOM_ID}:6`, message_id: parentId, recipient_identity: fixtureAddress('dana'),
       status: 'send_failed' },
   ];
   const f = fixture({
     records,
-    room: { seats: [...room().seats, activeSeat('cid-dana', 'Dana', 'tester', 'd1')] },
+    room: { seats: [...room().seats, activeSeat(fixtureAddress('dana'), 'Dana', 'tester', 'd1')] },
   });
   f.packet.nextSend = (recipient) => ({ status: 'queued', wire_id: `wire-child-${recipient}` });
   let crashDana = true;
   f.packet.beforeSend = (recipient, body) => {
-    if (crashDana && recipient === 'cid-dana' && JSON.parse(body).text === 'Child with late evidence') {
+    if (crashDana && recipient === fixtureAddress('dana') && JSON.parse(body).text === 'Child with late evidence') {
       crashDana = false;
       throw new Error('crash before Dana outcome');
     }
   };
   f.packet.inbox.push(incoming({
-    sender_id: 'cid-bob', wire_id: 'wire-B-child', text: 'Child with late evidence',
+    sender_id: fixtureAddress('bob'), wire_id: 'wire-B-child', text: 'Child with late evidence',
     reply_to: { wire_id: 'wire-parent-bob' },
   }));
   await assert.rejects(f.pump.pump(ROOM_ID), /Dana outcome/);
   const firstAttempts = f.packet.sendCalls.filter(call => JSON.parse(call.body).text === 'Child with late evidence');
-  assert.deepEqual(firstAttempts.map(call => call.recipient), ['cid-alice', 'cid-cara', 'cid-dana']);
+  assert.deepEqual(firstAttempts.map(call => call.recipient), [fixtureAddress('alice'), fixtureAddress('cara'), fixtureAddress('dana')]);
   assert.deepEqual(firstAttempts[0].replyTo, { wire_id: 'wire-A-parent' });
   assert.equal('replyTo' in firstAttempts[1], false);
   assert.equal('replyTo' in firstAttempts[2], false);
 
   await f.store.append(ROOM_ID, {
     version: 1, kind: 'relay_result', room_id: ROOM_ID, at: AT,
-    intent_record_id: `${ROOM_ID}:4`, message_id: parentId, recipient_identity: 'cid-cara',
+    intent_record_id: `${ROOM_ID}:4`, message_id: parentId, recipient_identity: fixtureAddress('cara'),
     status: 'queued', wire_id: 'wire-parent-cara-late',
   });
   await f.store.append(ROOM_ID, {
     version: 1, kind: 'relay_result', room_id: ROOM_ID, at: AT,
-    intent_record_id: `${ROOM_ID}:6`, message_id: parentId, recipient_identity: 'cid-dana',
+    intent_record_id: `${ROOM_ID}:6`, message_id: parentId, recipient_identity: fixtureAddress('dana'),
     status: 'queued', wire_id: 'wire-parent-dana-late',
   });
   f.packet.beforeSend = undefined;
   f.packet.sendCalls.length = 0;
   const restarted = new IntakePump(f.store, f.registry, { now: () => AT, messageId: () => MESSAGE_IDS[1] });
   await restarted.resumePending(ROOM_ID);
-  assert.deepEqual(f.packet.sendCalls.map(call => call.recipient), ['cid-dana']);
+  assert.deepEqual(f.packet.sendCalls.map(call => call.recipient), [fixtureAddress('dana')]);
   assert.deepEqual(f.packet.sendCalls[0].replyTo, { wire_id: 'wire-parent-dana-late' });
 });
 
@@ -1071,7 +1072,7 @@ test('an observed transport refusal appends a terminal send_failed result withou
 
 test('non-seat messages are consumed but never archived or relayed', async () => {
   const f = fixture();
-  f.packet.inbox.push(incoming({ sender_id: 'cid-outsider' }));
+  f.packet.inbox.push(incoming({ sender_id: fixtureAddress('outsider') }));
   await f.pump.pump(ROOM_ID);
   assert.equal(f.packet.inbox.length, 0);
   assert.deepEqual(await f.store.read(ROOM_ID), []);
@@ -1108,7 +1109,7 @@ test('provisioning preserves text, files and typed command intake until activati
 test('an older row promoted after listing takes the full intake path before the expected acknowledgement retries', async () => {
   const f = fixture();
   f.packet.inbox.push(incoming({
-    msg_id: 8, sender_id: 'cid-bob', wire_id: 'wire-in-8', text: 'Expected snapshot row',
+    msg_id: 8, sender_id: fixtureAddress('bob'), wire_id: 'wire-in-8', text: 'Expected snapshot row',
   }));
   let injected = false;
   f.packet.beforeConsume = () => {
@@ -1162,9 +1163,9 @@ test('an empty acknowledgement response treats the durably archived expected row
 test('intake bounds each history query and services files between message backlog batches', async () => {
   const f = fixture();
   for (let msgId = 1; msgId <= 40; msgId += 1) {
-    f.packet.inbox.push(incoming({ msg_id: msgId, wire_id: `wire-backlog-${msgId}`, sender_id: 'cid-outsider' }));
+    f.packet.inbox.push(incoming({ msg_id: msgId, wire_id: `wire-backlog-${msgId}`, sender_id: fixtureAddress('outsider') }));
   }
-  f.packet.fileInbox.push(incomingFile({ file_id: 41, wire_id: 'wire-backlog-file', sender_id: 'cid-outsider' }));
+  f.packet.fileInbox.push(incomingFile({ file_id: 41, wire_id: 'wire-backlog-file', sender_id: fixtureAddress('outsider') }));
 
   await f.pump.pump(ROOM_ID);
 
@@ -1198,12 +1199,12 @@ test('resumePending reconciles briefing intents into canonical room_briefing env
       {
         version: 1, kind: 'message', room_id: ROOM_ID, seq: 1, record_id: `${ROOM_ID}:1`, at: AT,
         message_id: briefingId,
-        author: { identity: 'cid-room', display_name: `cowork-room-${ROOM_ID}`, role: 'room' },
-        category: 'briefing', text: 'Read the mission.', recipient_identities: ['cid-alice'],
+        author: { identity: fixtureAddress(`cowork-room-${ROOM_ID}`, '1'.repeat(64)), display_name: `cowork-room-${ROOM_ID}`, role: 'room' },
+        category: 'briefing', text: 'Read the mission.', recipient_identities: [fixtureAddress('alice')],
       },
       {
         version: 1, kind: 'relay_intent', room_id: ROOM_ID, seq: 2, record_id: `${ROOM_ID}:2`, at: AT,
-        message_id: briefingId, recipient_identity: 'cid-alice',
+        message_id: briefingId, recipient_identity: fixtureAddress('alice'),
       },
     ],
   });
@@ -1211,7 +1212,7 @@ test('resumePending reconciles briefing intents into canonical room_briefing env
   const envelope = JSON.parse(f.packet.sendCalls[0].body);
   assert.equal(envelope.kind, 'room_briefing');
   assert.equal(envelope.message_id, briefingId);
-  assert.equal(f.packet.sendCalls[0].recipient, 'cid-alice');
+  assert.equal(f.packet.sendCalls[0].recipient, fixtureAddress('alice'));
   assert.equal(byKind(await f.store.read(ROOM_ID), 'relay_result').length, 1);
 });
 
@@ -1219,8 +1220,8 @@ test('operator postMessage rejects all author-like keys before host authorship a
   const f = fixture();
   for (const forged of [
     { text: 'hello', author: 'Mallory' },
-    { text: 'hello', author_id: 'cid-mallory' },
-    { text: 'hello', identity: 'cid-mallory' },
+    { text: 'hello', author_id: fixtureAddress('mallory') },
+    { text: 'hello', identity: fixtureAddress('mallory') },
     { text: 'hello', display_name: 'Mallory' },
     { text: 'hello', role: 'owner' },
   ]) {
@@ -1230,13 +1231,13 @@ test('operator postMessage rejects all author-like keys before host authorship a
 
   const message = await f.service.postMessage(ROOM_ID, { text: 'Operator direction' });
   assert.deepEqual(message.author, {
-    identity: 'cid-room', display_name: `cowork-room-${ROOM_ID}`, role: 'room',
+    identity: fixtureAddress(`cowork-room-${ROOM_ID}`, '1'.repeat(64)), display_name: `cowork-room-${ROOM_ID}`, role: 'room',
   });
-  assert.deepEqual(message.recipient_identities, ['cid-alice', 'cid-bob', 'cid-cara']);
+  assert.deepEqual(message.recipient_identities, [fixtureAddress('alice'), fixtureAddress('bob'), fixtureAddress('cara')]);
   const records = await f.store.read(ROOM_ID);
   assert.deepEqual(byKind(records, 'relay_intent').map((record) => record.recipient_identity),
-    ['cid-alice', 'cid-bob', 'cid-cara']);
-  assert.deepEqual(f.packet.sendCalls.map((call) => call.recipient), ['cid-alice', 'cid-bob', 'cid-cara']);
+    [fixtureAddress('alice'), fixtureAddress('bob'), fixtureAddress('cara')]);
+  assert.deepEqual(f.packet.sendCalls.map((call) => call.recipient), [fixtureAddress('alice'), fixtureAddress('bob'), fixtureAddress('cara')]);
 });
 
 test('operator postMessage rejects a non-active room without appending anything', async () => {
@@ -1260,14 +1261,14 @@ test('operator room voice resumes a crash during intent creation before sending 
   assert.equal(byKind(records, 'relay_intent').length, 1);
 
   f.store.rooms.get(ROOM_ID).seats.push({
-    identity: 'cid-late', display_name: 'Late', role: 'late', invite_id: 'invite-late', accepted_at: AT,
+    identity: fixtureAddress('late'), display_name: 'Late', role: 'late', invite_id: 'invite-late', accepted_at: AT,
   });
   f.store.beforeAppend = undefined;
   await f.pump.resumePending(ROOM_ID);
   records = await f.store.read(ROOM_ID);
   assert.deepEqual(byKind(records, 'relay_intent').map((record) => record.recipient_identity),
-    ['cid-alice', 'cid-bob', 'cid-cara']);
-  assert.deepEqual(f.packet.sendCalls.map((call) => call.recipient), ['cid-alice', 'cid-bob', 'cid-cara']);
+    [fixtureAddress('alice'), fixtureAddress('bob'), fixtureAddress('cara')]);
+  assert.deepEqual(f.packet.sendCalls.map((call) => call.recipient), [fixtureAddress('alice'), fixtureAddress('bob'), fixtureAddress('cara')]);
 });
 
 test('resumePending completes participant snapshot fanout and consumes its unread source before any send', async () => {
@@ -1276,13 +1277,13 @@ test('resumePending completes participant snapshot fanout and consumes its unrea
       {
         version: 1, kind: 'message', room_id: ROOM_ID, seq: 1, record_id: `${ROOM_ID}:1`,
         at: incoming().date, message_id: MESSAGE_IDS[0],
-        author: { identity: 'cid-alice', display_name: 'Alice', role: 'builder' },
+        author: { identity: fixtureAddress('alice'), display_name: 'Alice', role: 'builder' },
         category: 'chat', text: incoming().text, source_msg_id: 7, source_wire_id: 'wire-in-7',
-        recipient_identities: ['cid-bob', 'cid-cara'],
+        recipient_identities: [fixtureAddress('bob'), fixtureAddress('cara')],
       },
       {
         version: 1, kind: 'relay_intent', room_id: ROOM_ID, seq: 2, record_id: `${ROOM_ID}:2`,
-        at: AT, message_id: MESSAGE_IDS[0], recipient_identity: 'cid-bob',
+        at: AT, message_id: MESSAGE_IDS[0], recipient_identity: fixtureAddress('bob'),
       },
     ],
   });
@@ -1294,7 +1295,7 @@ test('resumePending completes participant snapshot fanout and consumes its unrea
   };
 
   await f.pump.resumePending(ROOM_ID);
-  assert.deepEqual(f.packet.sendCalls.map((call) => call.recipient), ['cid-bob', 'cid-cara']);
+  assert.deepEqual(f.packet.sendCalls.map((call) => call.recipient), [fixtureAddress('bob'), fixtureAddress('cara')]);
   assert.deepEqual(f.packet.consumeCalls, [[7]]);
 });
 
@@ -1304,13 +1305,13 @@ test('resumePending after a pre-consume crash consumes before sending already-co
       {
         version: 1, kind: 'message', room_id: ROOM_ID, seq: 1, record_id: `${ROOM_ID}:1`,
         at: incoming().date, message_id: MESSAGE_IDS[0],
-        author: { identity: 'cid-alice', display_name: 'Alice', role: 'builder' },
+        author: { identity: fixtureAddress('alice'), display_name: 'Alice', role: 'builder' },
         category: 'chat', text: incoming().text, source_msg_id: 7, source_wire_id: 'wire-in-7',
-        recipient_identities: ['cid-bob'],
+        recipient_identities: [fixtureAddress('bob')],
       },
       {
         version: 1, kind: 'relay_intent', room_id: ROOM_ID, seq: 2, record_id: `${ROOM_ID}:2`,
-        at: AT, message_id: MESSAGE_IDS[0], recipient_identity: 'cid-bob',
+        at: AT, message_id: MESSAGE_IDS[0], recipient_identity: fixtureAddress('bob'),
       },
     ],
     room: { seats: room().seats.slice(0, 2) },
@@ -1394,7 +1395,7 @@ test('anonymous rooms relay alias authors with zero real identity bytes in bodie
   const records = await f.store.read(ROOM_ID);
   const [message] = byKind(records, 'message');
   // The archive keeps both the real seat identity and the alias.
-  assert.deepEqual(message.author, { identity: 'cid-alice', display_name: 'Alice', role: 'builder' });
+  assert.deepEqual(message.author, { identity: fixtureAddress('alice'), display_name: 'Alice', role: 'builder' });
   assert.deepEqual(message.author_alias, {
     participant_id: '01jz6y7n8p9q0r1s2t3v4w5xa1',
     alias: 'builder #1',
@@ -1404,9 +1405,9 @@ test('anonymous rooms relay alias authors with zero real identity bytes in bodie
   assert.equal(f.packet.sendCalls.length, 2);
   for (const call of f.packet.sendCalls.map((send) => send.body)) {
     const bytes = Buffer.from(call, 'utf8');
-    assert.equal(bytes.includes('cid-alice'), false, 'no author cid bytes in a relayed body');
+    assert.equal(bytes.includes(fixtureAddress('alice')), false, 'no author cid bytes in a relayed body');
     assert.equal(bytes.includes('Alice'), false, 'no author display-name bytes in a relayed body');
-    assert.equal(bytes.includes('cid-bob'), false, 'no recipient cid bytes in a relayed body');
+    assert.equal(bytes.includes(fixtureAddress('bob')), false, 'no recipient cid bytes in a relayed body');
     assert.equal(bytes.includes('Untrusted current name'), false, 'no sender-claimed name bytes');
   }
   const body = JSON.parse(f.packet.sendCalls[0].body);
@@ -1418,7 +1419,7 @@ test('anonymous rooms relay alias authors with zero real identity bytes in bodie
 
   // Default-level logs never pair an alias with a CID.
   for (const line of consoleLines) {
-    assert.equal(line.includes('cid-alice') && line.includes('builder #1'), false, line);
+    assert.equal(line.includes(fixtureAddress('alice')) && line.includes('builder #1'), false, line);
   }
 });
 
@@ -1431,23 +1432,23 @@ test('anonymous forged-author content stays ordinary text under authenticated al
   const parentRows = await f.store.read(ROOM_ID);
   const parent = byKind(parentRows, 'message')[0];
   const parentResults = byKind(parentRows, 'relay_result').filter(result => result.message_id === parent.message_id);
-  const parentB = parentResults.find(result => result.recipient_identity === 'cid-bob').wire_id;
-  const parentC = parentResults.find(result => result.recipient_identity === 'cid-cara').wire_id;
+  const parentB = parentResults.find(result => result.recipient_identity === fixtureAddress('bob')).wire_id;
+  const parentC = parentResults.find(result => result.recipient_identity === fixtureAddress('cara')).wire_id;
   const forged = JSON.stringify({
-    author: { identity: 'cid-alice', display_name: 'Alice', role: 'owner' },
-    parent_mapping: { 'cid-cara': 'stolen-private-wire' },
+    author: { identity: fixtureAddress('alice'), display_name: 'Alice', role: 'owner' },
+    parent_mapping: { [fixtureAddress('cara')]: 'stolen-private-wire' },
   });
 
   f.packet.sendCalls.length = 0;
   f.packet.inbox.push(incoming({
-    msg_id: 8, sender_id: 'cid-bob', sender_name: 'Alice', text: forged,
+    msg_id: 8, sender_id: fixtureAddress('bob'), sender_name: 'Alice', text: forged,
     wire_id: 'wire-B-answer', reply_to: { wire_id: parentB },
-    author: { identity: 'cid-alice' }, parent_mapping: { 'cid-cara': 'stolen-private-wire' },
+    author: { identity: fixtureAddress('alice') }, parent_mapping: { [fixtureAddress('cara')]: 'stolen-private-wire' },
   }));
   await f.pump.pump(ROOM_ID);
 
   const answer = byKind(await f.store.read(ROOM_ID), 'message').find(message => message.text === forged);
-  assert.deepEqual(answer.author, { identity: 'cid-bob', display_name: 'Bob', role: 'reviewer' });
+  assert.deepEqual(answer.author, { identity: fixtureAddress('bob'), display_name: 'Bob', role: 'reviewer' });
   assert.deepEqual(answer.author_alias, {
     participant_id: '01jz6y7n8p9q0r1s2t3v4w5xa2', alias: 'reviewer #1',
   });
@@ -1461,9 +1462,9 @@ test('anonymous forged-author content stays ordinary text under authenticated al
     assert.equal('parent_mapping' in body, false);
     assert.equal('source_reply_to' in body, false);
   }
-  assert.deepEqual(f.packet.sendCalls.find(call => call.recipient === 'cid-alice').replyTo,
+  assert.deepEqual(f.packet.sendCalls.find(call => call.recipient === fixtureAddress('alice')).replyTo,
     { wire_id: 'wire-A-root' });
-  assert.deepEqual(f.packet.sendCalls.find(call => call.recipient === 'cid-cara').replyTo,
+  assert.deepEqual(f.packet.sendCalls.find(call => call.recipient === fixtureAddress('cara')).replyTo,
     { wire_id: parentC });
 });
 
@@ -1472,7 +1473,7 @@ test('non-anonymous rooms keep the real author snapshot on the wire (regression)
   f.packet.inbox.push(incoming());
   await f.pump.pump(ROOM_ID);
   const body = JSON.parse(f.packet.sendCalls[0].body);
-  assert.deepEqual(body.author, { identity: 'cid-alice', display_name: 'Alice', role: 'builder' });
+  assert.deepEqual(body.author, { identity: fixtureAddress('alice'), display_name: 'Alice', role: 'builder' });
   const records = await f.store.read(ROOM_ID);
   assert.equal(byKind(records, 'message')[0].author_alias, undefined);
 });
@@ -1483,8 +1484,8 @@ test('room-voice messages in anonymous rooms carry the room author and no seat i
   assert.equal(f.packet.sendCalls.length, 3);
   for (const call of f.packet.sendCalls) {
     const body = JSON.parse(call.body);
-    assert.deepEqual(body.author, { identity: 'cid-room', display_name: `cowork-room-${ROOM_ID}`, role: 'room' });
-    for (const leak of ['cid-alice', 'cid-bob', 'cid-cara', 'Alice', 'Bob', 'Cara']) {
+    assert.deepEqual(body.author, { identity: fixtureAddress(`cowork-room-${ROOM_ID}`, '1'.repeat(64)), display_name: `cowork-room-${ROOM_ID}`, role: 'room' });
+    for (const leak of [fixtureAddress('alice'), fixtureAddress('bob'), fixtureAddress('cara'), 'Alice', 'Bob', 'Cara']) {
       assert.equal(Buffer.from(call.body, 'utf8').includes(leak), false, `${leak} leaked into a room-voice body`);
     }
   }
@@ -1499,13 +1500,13 @@ test('role-authored messages in anonymous rooms inherit the room-voice exemption
   assert.equal(f.packet.sendCalls.length, 3);
   for (const call of f.packet.sendCalls) {
     const body = JSON.parse(call.body);
-    assert.deepEqual(body.author, { identity: 'cid-room', display_name: 'Bot', role: 'Bot' });
+    assert.deepEqual(body.author, { identity: fixtureAddress(`cowork-room-${ROOM_ID}`, '1'.repeat(64)), display_name: 'Bot', role: 'Bot' });
     assert.equal('author_alias' in body, false);
     // No `via` marker and no other new field: author.identity + author.role already
     // discriminate, so the relayed key set stays exactly what it pins above.
     assert.deepEqual(Object.keys(body).sort(),
       ['at', 'author', 'kind', 'message_id', 'room_id', 'room_name', 'text', 'version']);
-    for (const leak of ['cid-alice', 'cid-bob', 'cid-cara', 'Alice', 'Bob', 'Cara', 'builder #1']) {
+    for (const leak of [fixtureAddress('alice'), fixtureAddress('bob'), fixtureAddress('cara'), 'Alice', 'Bob', 'Cara', 'builder #1']) {
       assert.equal(Buffer.from(call.body, 'utf8').includes(leak), false, `${leak} leaked into a role body`);
     }
   }
@@ -1525,7 +1526,7 @@ test('history views: participant redacts to alias form and drops identities; ope
   assert.equal(f.packet.sendCalls.length, 0);
   assert.equal(operatorView.some((record) => record.kind === 'relay_intent'), true);
   const operatorMessage = operatorView.find((record) => record.kind === 'message');
-  assert.equal(operatorMessage.author.identity, 'cid-alice');
+  assert.equal(operatorMessage.author.identity, fixtureAddress('alice'));
   assert.equal(operatorMessage.author_alias.alias, 'builder #1');
   assert.deepEqual(operatorMessage.source_reply_to, sourceReply);
 
@@ -1545,7 +1546,7 @@ test('history views: participant redacts to alias form and drops identities; ope
   assert.equal('source_wire_id' in redacted, false);
   assert.equal('source_reply_to' in redacted, false);
   const rendered = Buffer.from(JSON.stringify(participantView), 'utf8');
-  for (const leak of ['cid-alice', 'cid-bob', 'cid-cara', 'Alice', 'Untrusted current name',
+  for (const leak of [fixtureAddress('alice'), fixtureAddress('bob'), fixtureAddress('cara'), 'Alice', 'Untrusted current name',
     sourceReply.wire_id]) {
     assert.equal(rendered.includes(leak), false, `${leak} leaked into the participant history view`);
   }
@@ -1558,7 +1559,7 @@ test('history views: participant redacts to alias form and drops identities; ope
   plain.packet.sendCalls.length = 0;
   const plainView = await plain.service.history(ROOM_ID, { view: 'participant', after: 1 });
   assert.equal(plain.packet.sendCalls.length, 0);
-  assert.equal(plainView[0].author.identity, 'cid-alice');
+  assert.equal(plainView[0].author.identity, fixtureAddress('alice'));
   assert.equal('recipient_identities' in plainView[0], false);
   assert.equal('source_reply_to' in plainView[0], false);
 });
@@ -1590,13 +1591,13 @@ test('a removed member gets exactly one content-free bounce and no archive resid
 
   // one bounce to the removed sender only, content-free about everyone else
   assert.equal(f.packet.sendCalls.length, 1);
-  assert.equal(f.packet.sendCalls[0].recipient, 'cid-alice');
+  assert.equal(f.packet.sendCalls[0].recipient, fixtureAddress('alice'));
   const bounce = JSON.parse(f.packet.sendCalls[0].body);
   assert.equal(bounce.kind, 'room_not_member');
   assert.equal(bounce.room_id, ROOM_ID);
   assert.equal(bounce.room_name, 'Release room');
   assert.deepEqual(Object.keys(bounce).sort(), ['kind', 'room_id', 'room_name', 'version']);
-  for (const leak of ['cid-bob', 'cid-cara', 'Bob', 'Cara', 'builder #1', 'Alice']) {
+  for (const leak of [fixtureAddress('bob'), fixtureAddress('cara'), 'Bob', 'Cara', 'builder #1', 'Alice']) {
     assert.equal(Buffer.from(f.packet.sendCalls[0].body, 'utf8').includes(leak), false, `${leak} leaked into the bounce`);
   }
   const persisted = await f.store.load(ROOM_ID);
@@ -1615,27 +1616,27 @@ test('relay intents addressed to a removed seat resolve as skipped_removed and a
     {
       version: 1, kind: 'message', room_id: ROOM_ID, at: AT, seq: 1, record_id: `${ROOM_ID}:1`,
       message_id: MESSAGE_IDS[0],
-      author: { identity: 'cid-room', display_name: `cowork-room-${ROOM_ID}`, role: 'room' },
+      author: { identity: fixtureAddress(`cowork-room-${ROOM_ID}`, '1'.repeat(64)), display_name: `cowork-room-${ROOM_ID}`, role: 'room' },
       category: 'chat', text: 'Fanned before the removal.',
-      recipient_identities: ['cid-alice', 'cid-bob'],
+      recipient_identities: [fixtureAddress('alice'), fixtureAddress('bob')],
     },
-    { version: 1, kind: 'relay_intent', room_id: ROOM_ID, at: AT, seq: 2, record_id: `${ROOM_ID}:2`, message_id: MESSAGE_IDS[0], recipient_identity: 'cid-alice' },
-    { version: 1, kind: 'relay_intent', room_id: ROOM_ID, at: AT, seq: 3, record_id: `${ROOM_ID}:3`, message_id: MESSAGE_IDS[0], recipient_identity: 'cid-bob' },
+    { version: 1, kind: 'relay_intent', room_id: ROOM_ID, at: AT, seq: 2, record_id: `${ROOM_ID}:2`, message_id: MESSAGE_IDS[0], recipient_identity: fixtureAddress('alice') },
+    { version: 1, kind: 'relay_intent', room_id: ROOM_ID, at: AT, seq: 3, record_id: `${ROOM_ID}:3`, message_id: MESSAGE_IDS[0], recipient_identity: fixtureAddress('bob') },
   ];
   const f = fixture({ room: roomWithRemovedAlice(), records });
   await f.pump.pump(ROOM_ID);
 
-  assert.deepEqual(f.packet.sendCalls.map((call) => call.recipient), ['cid-bob']);
+  assert.deepEqual(f.packet.sendCalls.map((call) => call.recipient), [fixtureAddress('bob')]);
   const results = byKind(await f.store.read(ROOM_ID), 'relay_result');
   assert.deepEqual(
     results.map((result) => [result.recipient_identity, result.status]).sort(),
-    [['cid-alice', 'skipped_removed'], ['cid-bob', 'queued']],
+    [[fixtureAddress('alice'), 'skipped_removed'], [fixtureAddress('bob'), 'queued']],
   );
 
   // re-pumping never retries a terminally skipped intent
   await f.pump.pump(ROOM_ID);
   assert.equal(byKind(await f.store.read(ROOM_ID), 'relay_result').length, 2);
-  assert.deepEqual(f.packet.sendCalls.map((call) => call.recipient), ['cid-bob']);
+  assert.deepEqual(f.packet.sendCalls.map((call) => call.recipient), [fixtureAddress('bob')]);
 });
 
 // ---- The outbound privacy-test funnel --------------------------------------
@@ -1784,7 +1785,7 @@ test('a pump that joins a running pump fails with it', async () => {
 
 // Scoped intake must select its audience before a durable source or intent exists.
 async function threadFixture({ solo = false, anonymous = false, deferRelay = false } = {}) {
-  const seats = room().seats.map((seat, i) => ({ ...seat, identity: ['A', 'B', 'C'][i].repeat(64),
+  const seats = room().seats.map((seat, i) => ({ ...seat, identity: fixtureAddress(['A', 'B', 'C'][i]),
     ...(anonymous ? { alias: ['Otter', 'Finch', 'Lynx'][i] } : {}) }));
   const f = fixture({ room: { seats, anonymous, command_grants: [], role_command_grants: [] } });
   const [a, b, c] = seats;
@@ -1989,7 +1990,7 @@ for (const kind of ['message', 'file']) {
     for (let i = 0; i < 70; i++) await f.store.append(ROOM_ID, {
       version: 1, kind: 'intake_rejection', room_id: ROOM_ID, at: AT,
       source_kind: 'message', source_msg_id: 100 + i, source_wire_id: `refused-${i}`,
-      sender_identity: 'cid-alice', sender_participant_id: room().seats[0].participant_id,
+      sender_identity: fixtureAddress('alice'), sender_participant_id: room().seats[0].participant_id,
       fingerprint: '0'.repeat(64), error: 'reply_target_unavailable', notification_attempt_claimed: true,
     });
     const item = kind === 'message' ? incoming({ reply_to: { wire_id: 'unknown' } })
@@ -2026,7 +2027,7 @@ for (const kind of ['message', 'file']) {
     (kind === 'message' ? f.packet.inbox : f.packet.fileInbox).push(item);
     await f.pump.pump(ROOM_ID);
     const saved = (await f.store.read(ROOM_ID)).find(r => r.kind === kind && (r.source_msg_id === 7 || r.source_file_id === 9));
-    assert.deepEqual(saved.recipient_identities, ['cid-bob', 'cid-cara']);
+    assert.deepEqual(saved.recipient_identities, [fixtureAddress('bob'), fixtureAddress('cara')]);
     assert.equal(saved.scope, undefined);
     assert.equal(saved.source_wire_id, undefined);
     assert.equal(f.packet.inbox.length + f.packet.fileInbox.length, 0);
@@ -2076,7 +2077,7 @@ test('archive intake cutoff includes rejection-only tail and checks cursor progr
   for (let i = 0; i < 70; i++) await f.store.append(ROOM_ID, {
     version: 1, kind: 'intake_rejection', room_id: ROOM_ID, at: AT,
     source_kind: 'message', source_msg_id: 100 + i, source_wire_id: `refused-${i}`,
-    sender_identity: 'cid-alice', sender_participant_id: room().seats[0].participant_id,
+    sender_identity: fixtureAddress('alice'), sender_participant_id: room().seats[0].participant_id,
     fingerprint: '0'.repeat(64), error: 'reply_target_unavailable', notification_attempt_claimed: true,
   });
   const read = f.store.read.bind(f.store);
@@ -2165,7 +2166,7 @@ for (const replacement of ['removed', 'same-cid-new-participant', 'same-particip
       const seats = f.store.rooms.get(ROOM_ID).seats;
       seats.find(s => s.identity === f.a.identity).state = 'removed';
       if (replacement !== 'removed') seats.push({ ...f.a, state: 'active',
-        ...(replacement === 'same-cid-new-participant' ? { participant_id: '01jz6y7n8p9q0r1s2t3v4w5xa4' } : { identity: 'D'.repeat(64) }) });
+        ...(replacement === 'same-cid-new-participant' ? { participant_id: '01jz6y7n8p9q0r1s2t3v4w5xa4' } : { identity: fixtureAddress('D') }) });
     };
     f.packet.inbox.push(incoming({ sender_id: f.b.identity, reply_to: { wire_id: f.bWire } }));
     await f.pump.pump(ROOM_ID);
@@ -2255,7 +2256,7 @@ test('restart before scoped root fanout sends stable roots once to original seat
 test('relay fallback advances past unresolved dangling intents without looping archive reads', async () => {
   const f = fixture();
   await f.store.append(ROOM_ID, { version: 1, kind: 'relay_intent', room_id: ROOM_ID, at: AT,
-    message_id: MESSAGE_IDS[0], recipient_identity: 'cid-alice' });
+    message_id: MESSAGE_IDS[0], recipient_identity: fixtureAddress('alice') });
   const read = f.store.read.bind(f.store);
   let reads = 0;
   f.store.read = (...args) => {
@@ -2360,13 +2361,13 @@ for (const transport of ['text', 'file-metadata', 'file-body']) {
     const f = fixture();
     if (transport === 'text') f.packet.inbox.push(incoming());
     else f.packet.fileInbox.push(incomingFile());
-    const failure = recipient => { if (recipient === 'cid-bob') throw new Error('missing contact'); };
+    const failure = recipient => { if (recipient === fixtureAddress('bob')) throw new Error('missing contact'); };
     if (transport === 'file-body') f.packet.beforeSendFile = failure;
     else f.packet.beforeSend = failure;
     await assert.rejects(f.pump.pump(ROOM_ID), /missing contact/);
     const results = byKind(await f.store.read(ROOM_ID), 'relay_result');
-    assert.equal(results.some(r => r.recipient_identity === 'cid-bob'), false, 'ambiguous failed recipient remains result-less');
-    assert.equal(results.find(r => r.recipient_identity === 'cid-cara').status, 'queued');
+    assert.equal(results.some(r => r.recipient_identity === fixtureAddress('bob')), false, 'ambiguous failed recipient remains result-less');
+    assert.equal(results.find(r => r.recipient_identity === fixtureAddress('cara')).status, 'queued');
     f.packet.beforeSend = undefined;
     f.packet.beforeSendFile = undefined;
     const restarted = new IntakePump(f.store, f.registry, { now: () => AT });
@@ -2377,7 +2378,7 @@ for (const transport of ['text', 'file-metadata', 'file-body']) {
 
 test('delivery isolation reaches recipients beyond the journal batch, storage failure still stops sends', async () => {
   const f = fixture();
-  const recipients = Array.from({ length: 66 }, (_, i) => `cid-recipient-${i}`);
+  const recipients = Array.from({ length: 66 }, (_, i) => `recipient-${i}@${'B'.repeat(64)}`);
   const source = { version: 1, kind: 'message', room_id: ROOM_ID, message_id: MESSAGE_IDS[0],
     at: AT, author: room().seats[0], category: 'chat', text: 'Batch delivery', recipient_identities: recipients };
   await f.store.append(ROOM_ID, source);

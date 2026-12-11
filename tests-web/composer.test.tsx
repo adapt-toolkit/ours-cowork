@@ -1,3 +1,4 @@
+import { fixtureAddress, PEER_PRINCIPAL_CID } from '../tests/fixtures/principal.mjs';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import React from 'react';
@@ -74,13 +75,13 @@ describe('authoritative room composer', () => {
 
   it('posts once without an optimistic row, then refreshes history immediately after authoritative confirmation', async () => {
     const target: RoomDto = {
-      version: 1, room_id: ROOM_ID, room_name: 'Release coordination', identity_name: 'cowork-room-room-1', identity_cid: 'cid-room',
+      version: 1, room_id: ROOM_ID, room_name: 'Release coordination', identity_name: 'cowork-room-room-1', identity_cid: '1'.repeat(64),
       mission: { goal: 'Release coordination', briefing: 'Coordinate carefully' }, state: 'active',
       invites: [], seats: [], created_at: AT,
     };
     const confirmed: MessageRecordDto = {
       version: 1, room_id: ROOM_ID, seq: 1, record_id: `${ROOM_ID}:1`, at: AT,
-      kind: 'message', message_id: MESSAGE_ID, author: { identity: 'cid-room', display_name: 'cowork-room-room-1', role: 'room' },
+      kind: 'message', message_id: MESSAGE_ID, author: { identity: fixtureAddress('cowork-room-room-1', '1'.repeat(64)), display_name: 'cowork-room-room-1', role: 'room' },
       category: 'chat', text: 'Publish only from history', recipient_identities: [],
     };
     const pending = deferred<MessageRecordDto>();
@@ -113,18 +114,18 @@ describe('authoritative room composer', () => {
   it('keeps a pending send with its source room and refreshes only that room after navigation', async () => {
     const secondRoomId = '01jz6y7n8p9q0r1s2t3v4w5x72';
     const first = {
-      version: 1, room_id: ROOM_ID, room_name: 'First mission', identity_name: 'cowork-room-one', identity_cid: 'cid-one',
+      version: 1, room_id: ROOM_ID, room_name: 'First mission', identity_name: 'cowork-room-one', identity_cid: PEER_PRINCIPAL_CID,
       mission: { goal: 'First mission', briefing: 'First briefing' }, state: 'active' as const,
       invites: [], seats: [], created_at: AT,
     };
     const second = {
-      ...first, room_id: secondRoomId, room_name: 'Second mission', identity_name: 'cowork-room-two', identity_cid: 'cid-two',
+      ...first, room_id: secondRoomId, room_name: 'Second mission', identity_name: 'cowork-room-two', identity_cid: PEER_PRINCIPAL_CID,
       mission: { goal: 'Second mission', briefing: 'Second briefing' },
     };
     const text = 'Source-room authoritative update';
     const confirmed: MessageRecordDto = {
       version: 1, room_id: ROOM_ID, seq: 1, record_id: `${ROOM_ID}:1`, at: AT,
-      kind: 'message', message_id: MESSAGE_ID, author: { identity: first.identity_cid, display_name: first.identity_name, role: 'room' },
+      kind: 'message', message_id: MESSAGE_ID, author: { identity: fixtureAddress(first.identity_name, first.identity_cid), display_name: first.identity_name, role: 'room' },
       category: 'chat', text, recipient_identities: [],
     };
     const pending = deferred<MessageRecordDto>();
@@ -165,12 +166,12 @@ describe('authoritative room composer', () => {
   it('allows one concurrent pending send per room and isolates their completion state', async () => {
     const secondRoomId = '01jz6y7n8p9q0r1s2t3v4w5x72';
     const first: RoomDto = {
-      version: 1, room_id: ROOM_ID, room_name: 'First concurrent mission', identity_name: 'cowork-room-one', identity_cid: 'cid-one',
+      version: 1, room_id: ROOM_ID, room_name: 'First concurrent mission', identity_name: 'cowork-room-one', identity_cid: PEER_PRINCIPAL_CID,
       mission: { goal: 'First concurrent mission', briefing: 'First concurrent briefing' }, state: 'active',
       invites: [], seats: [], created_at: AT,
     };
     const second: RoomDto = {
-      ...first, room_id: secondRoomId, room_name: 'Second concurrent mission', identity_name: 'cowork-room-two', identity_cid: 'cid-two',
+      ...first, room_id: secondRoomId, room_name: 'Second concurrent mission', identity_name: 'cowork-room-two', identity_cid: PEER_PRINCIPAL_CID,
       mission: { goal: 'Second concurrent mission', briefing: 'Second concurrent briefing' },
     };
     const firstText = 'First room pending text';
@@ -180,7 +181,7 @@ describe('authoritative room composer', () => {
     const firstConfirmation: MessageRecordDto = {
       version: 1, room_id: ROOM_ID, seq: 1, record_id: `${ROOM_ID}:1`, at: AT,
       kind: 'message', message_id: MESSAGE_ID,
-      author: { identity: first.identity_cid, display_name: first.identity_name, role: 'room' },
+      author: { identity: fixtureAddress(first.identity_name, first.identity_cid), display_name: first.identity_name, role: 'room' },
       category: 'chat', text: firstText, recipient_identities: [],
     };
     const call = vi.fn((method: string, params: Record<string, unknown>) => {
@@ -233,11 +234,11 @@ describe('authoritative room composer', () => {
   ])('isolates a deferred %s draft and error across room switches', async (_label, failure, expectedError) => {
     const secondRoomId = '01jz6y7n8p9q0r1s2t3v4w5x72';
     const first: RoomDto = {
-      version: 1, room_id: ROOM_ID, room_name: 'First mission', identity_name: 'cowork-room-one', identity_cid: 'cid-one',
+      version: 1, room_id: ROOM_ID, room_name: 'First mission', identity_name: 'cowork-room-one', identity_cid: PEER_PRINCIPAL_CID,
       mission: { goal: 'First mission', briefing: 'First briefing' }, state: 'active', invites: [], seats: [], created_at: AT,
     };
     const second: RoomDto = {
-      ...first, room_id: secondRoomId, room_name: 'Second mission', identity_name: 'cowork-room-two', identity_cid: 'cid-two',
+      ...first, room_id: secondRoomId, room_name: 'Second mission', identity_name: 'cowork-room-two', identity_cid: PEER_PRINCIPAL_CID,
       mission: { goal: 'Second mission', briefing: 'Second briefing' },
     };
     const pending = deferred<MessageRecordDto>();
@@ -272,13 +273,13 @@ describe('authoritative room composer', () => {
 
   it('drops pending composer state safely when its room is deleted before the send resolves', async () => {
     let current: RoomDto | undefined = {
-      version: 1, room_id: ROOM_ID, room_name: 'Deletion race', identity_name: 'cowork-room-one', identity_cid: 'cid-one',
+      version: 1, room_id: ROOM_ID, room_name: 'Deletion race', identity_name: 'cowork-room-one', identity_cid: PEER_PRINCIPAL_CID,
       mission: { goal: 'Deletion race', briefing: 'Deletion briefing' }, state: 'active', invites: [], seats: [], created_at: AT,
     };
     const requestedRoom = current;
     const confirmed: MessageRecordDto = {
       version: 1, room_id: ROOM_ID, seq: 1, record_id: `${ROOM_ID}:1`, at: AT,
-      kind: 'message', message_id: MESSAGE_ID, author: { identity: requestedRoom.identity_cid, display_name: requestedRoom.identity_name, role: 'room' },
+      kind: 'message', message_id: MESSAGE_ID, author: { identity: fixtureAddress(requestedRoom.identity_name, requestedRoom.identity_cid), display_name: requestedRoom.identity_name, role: 'room' },
       category: 'chat', text: 'Pending through delete', recipient_identities: [],
     };
     const pending = deferred<MessageRecordDto>();
@@ -318,13 +319,13 @@ describe('authoritative room composer', () => {
     ['foreign union field', (record: MessageRecordDto) => ({ ...record, notified: true })],
   ])('retains the draft when message confirmation has a %s', async (_label, corrupt) => {
     const target: RoomDto = {
-      version: 1, room_id: ROOM_ID, room_name: 'Release coordination', identity_name: 'cowork-room-room-1', identity_cid: 'cid-room',
+      version: 1, room_id: ROOM_ID, room_name: 'Release coordination', identity_name: 'cowork-room-room-1', identity_cid: '1'.repeat(64),
       mission: { goal: 'Release coordination', briefing: 'Coordinate carefully' }, state: 'active',
       invites: [], seats: [], created_at: AT,
     };
     const confirmed: MessageRecordDto = {
       version: 1, room_id: ROOM_ID, seq: 1, record_id: `${ROOM_ID}:1`, at: AT,
-      kind: 'message', message_id: MESSAGE_ID, author: { identity: 'cid-room', display_name: 'cowork-room-room-1', role: 'room' },
+      kind: 'message', message_id: MESSAGE_ID, author: { identity: fixtureAddress('cowork-room-room-1', '1'.repeat(64)), display_name: 'cowork-room-room-1', role: 'room' },
       category: 'chat', text: 'Keep this draft', recipient_identities: [],
     };
     const call = vi.fn(async (method: string) => {
@@ -348,7 +349,7 @@ describe('authoritative room composer', () => {
 
   it('does not submit a retained draft after the selected room disconnects', async () => {
     const target: RoomDto = {
-      version: 1, room_id: ROOM_ID, room_name: 'Release coordination', identity_name: 'cowork-room-room-1', identity_cid: 'cid-room',
+      version: 1, room_id: ROOM_ID, room_name: 'Release coordination', identity_name: 'cowork-room-room-1', identity_cid: '1'.repeat(64),
       mission: { goal: 'Release coordination', briefing: 'Coordinate carefully' }, state: 'active',
       invites: [], seats: [], created_at: AT,
     };
@@ -378,7 +379,7 @@ describe('authoritative room composer', () => {
 
   it('does not submit a retained draft after the selected room leaves active state', async () => {
     let target: RoomDto = {
-      version: 1, room_id: ROOM_ID, room_name: 'Release coordination', identity_name: 'cowork-room-room-1', identity_cid: 'cid-room',
+      version: 1, room_id: ROOM_ID, room_name: 'Release coordination', identity_name: 'cowork-room-room-1', identity_cid: '1'.repeat(64),
       mission: { goal: 'Release coordination', briefing: 'Coordinate carefully' }, state: 'active',
       invites: [], seats: [], created_at: AT,
     };

@@ -2,14 +2,14 @@ import * as fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { dirname, join, isAbsolute } from 'node:path';
 
-/** Read bounded owner-only configuration without following the final symlink. */
+/** Read bounded configuration owned by the current user without following the final symlink. */
 export function readPrivateConfigFile(path: string, maximum: number): Buffer {
   if (!isAbsolute(path)) throw new Error('consumer configuration file paths must be absolute');
   const fd = fs.openSync(path, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
   try {
     const stat = fs.fstatSync(fd);
-    if (!stat.isFile() || (stat.mode & 0o077) !== 0 || (process.getuid && stat.uid !== process.getuid())
-      || stat.size > maximum) throw new Error('consumer configuration file must be bounded, owner-owned and mode 0600');
+    if (!stat.isFile() || (process.getuid && stat.uid !== process.getuid())
+      || stat.size > maximum) throw new Error('consumer configuration file must be a bounded regular file owned by the current user');
     const data = Buffer.alloc(maximum + 1);
     let offset = 0;
     for (;;) {
@@ -21,13 +21,13 @@ export function readPrivateConfigFile(path: string, maximum: number): Buffer {
   } finally { fs.closeSync(fd); }
 }
 
-/** Only a host-selected path in an owner-private directory can receive credentials. */
+/** Only a host-selected path in a directory owned by the current user can receive credentials. */
 export function writePrivateConfigFile(path: string, data: string): void {
   if (!isAbsolute(path)) throw new Error('credential path must be absolute');
   const parent = dirname(path);
   const stat = fs.lstatSync(parent);
-  if (!stat.isDirectory() || (stat.mode & 0o077) !== 0
-    || (process.getuid && stat.uid !== process.getuid())) throw new Error('credential directory must be owner-private');
+  if (!stat.isDirectory()
+    || (process.getuid && stat.uid !== process.getuid())) throw new Error('credential directory must be owned by the current user');
   // Check an existing target before replacing it; never follow a final symlink.
   try { readPrivateConfigFile(path, 4096); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }

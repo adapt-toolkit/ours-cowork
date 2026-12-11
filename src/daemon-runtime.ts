@@ -618,7 +618,6 @@ export function acquireDaemonLock(stateDir: string, options: LockOptions = {}): 
     try {
       fd = fs.openSync(path, nodeFs.constants.O_CREAT | nodeFs.constants.O_EXCL | nodeFs.constants.O_WRONLY | NO_FOLLOW, FILE_MODE);
       created = true;
-      fs.fchmodSync(fd, FILE_MODE);
       writeAll(fs, fd, Buffer.from(`${pid}\n`, 'ascii'));
       fs.fsyncSync(fd);
       const owned = fs.fstatSync(fd);
@@ -682,7 +681,6 @@ export function writeDaemonPid(stateDir: string, fs: typeof nodeFs = nodeFs, pid
   try {
     fd = fs.openSync(path, nodeFs.constants.O_CREAT | nodeFs.constants.O_EXCL | nodeFs.constants.O_WRONLY | NO_FOLLOW, FILE_MODE);
     created = true;
-    fs.fchmodSync(fd, FILE_MODE);
     writeAll(fs, fd, Buffer.from(`${pid}\n`, 'ascii'));
     fs.fsyncSync(fd);
   } catch (error) {

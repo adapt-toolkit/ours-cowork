@@ -188,7 +188,7 @@ if (process.argv.includes('--reply-relay-driver')) {
     }
 
     async function history(peer) {
-      return (await peer.client.listHistory({ peer_cid: peer.roomCid, limit: 200 })).items;
+      return (await peer.client.listHistory({ peer_cid: peer.room.identity_cid, peer_identity: peer.room.identity_name, limit: 200 })).items;
     }
 
     async function findRoomMessage(peer, text, authorCid) {
@@ -217,11 +217,10 @@ if (process.argv.includes('--reply-relay-driver')) {
     async function createPeer(attachOursClient, label, suffix) {
       const name = `Reply ${label} ${suffix}`;
       const client = await attachOursClient({ ...oursSelection, leaseToken: `cowork-reply-${label}-${suffix}` });
-      const created = await client.createIdentity({
-        name, bio: `isolated Cowork reply participant ${label}`,
-        exposeLocal: false, localAutoAccept: true,
-      });
-      const peer = { label, name, cid: created.info.cid, client, leased: true, roomCid: undefined };
+      const principal = `reply-${label.toLowerCase()}-${suffix}`;
+      await client.createPrincipal({ name: principal });
+      const created = await client.createIdentity({ name, type: 'agent', principal, bio: `isolated Cowork reply participant ${label}` });
+      const peer = { label, name, address: created.info.address, principalCid: created.info.principalCid, client, leased: true, room: undefined };
       peers.push(peer);
       return peer;
     }
@@ -263,7 +262,7 @@ if (process.argv.includes('--reply-relay-driver')) {
           const response = await fetch(`http://127.0.0.1:${port}/api/healthz`);
           return response.ok ? response.json() : undefined;
         }, `Messenger ${peer.label} readiness`);
-        assert.equal(health.identityCid, peer.cid);
+        assert.equal(health.identityCid, peer.principalCid);
         const buildResponse = await fetch(`http://127.0.0.1:${port}/api/build-info`);
         assert.equal(buildResponse.ok, true);
         const build = await buildResponse.json();
@@ -280,7 +279,7 @@ if (process.argv.includes('--reply-relay-driver')) {
         try {
           const context = await browser.newContext({ serviceWorkers: 'block', viewport: { width: 1000, height: 900 } });
           const page = await context.newPage();
-          await page.goto(`http://127.0.0.1:${port}/chats/${encodeURIComponent(peer.roomCid)}`, {
+          await page.goto(`http://127.0.0.1:${port}/chats/${encodeURIComponent(`${peer.room.identity_name}@${peer.room.identity_cid}`)}`, {
             waitUntil: 'domcontentloaded',
           });
           for (const check of checks) {
@@ -422,7 +421,7 @@ if (process.argv.includes('--reply-relay-driver')) {
       const { attachOursClient } = await import('@ours.network/sdk');
       const bootstrap = await attachOursClient({ ...oursSelection, leaseToken: 'cowork-reply-bootstrap' });
       try {
-        await bootstrap.createRootIdentity({ name: 'Reply Human', bio: '', exposeLocal: false });
+        await bootstrap.createIdentity({ name: 'Reply observer', type: 'application', bio: '' });
       } finally {
         try { await bootstrap.releaseLease(); } finally { await bootstrap.close(); }
       }
@@ -441,8 +440,8 @@ if (process.argv.includes('--reply-relay-driver')) {
         '--briefing', 'Use ordinary SDK clients and retain native parent histories',
       ]);
       const roomId = created.room_id;
-      const roomCid = created.identity_cid;
-      for (const peer of peers) peer.roomCid = roomCid;
+      const roomAddress = `${created.identity_name}@${created.identity_cid}`;
+      for (const peer of peers) peer.room = created;
       const invitation = await runCowork([
         'room', 'invite', roomId, '--mode', 'public', '--role', 'reviewer', '--min-accepts', '3',
       ]);
@@ -450,7 +449,7 @@ if (process.argv.includes('--reply-relay-driver')) {
       await waitFor(async () => {
         const room = await runCowork(['room', 'show', roomId]);
         return room.state === 'active'
-          && peers.every((peer) => room.seats.some((seat) => seat.identity === peer.cid && seat.state === 'active'))
+          && peers.every((peer) => room.seats.some((seat) => seat.identity === peer.address && seat.state === 'active'))
           ? room : undefined;
       }, 'three active Cowork seats');
       await Promise.all(peers.map((peer) => waitFor(async () => {
@@ -465,10 +464,10 @@ if (process.argv.includes('--reply-relay-driver')) {
       const parentText = `Parent P ${suffix}`;
       const answerText = `B answer ${suffix}`;
       const nestedText = `C nested reply ${suffix}`;
-      const wA = sendWire(await a.client.sendMessage({ contact: roomCid, text: parentText }));
+      const wA = sendWire(await a.client.sendMessage({ contact: roomAddress, text: parentText }));
       const [parentB, parentC] = await Promise.all([
-        findRoomMessage(b, parentText, a.cid),
-        findRoomMessage(c, parentText, a.cid),
+        findRoomMessage(b, parentText, a.address),
+        findRoomMessage(c, parentText, a.address),
       ]);
       const wAB = parentB.wire_id;
       const wAC = parentC.wire_id;
@@ -477,13 +476,13 @@ if (process.argv.includes('--reply-relay-driver')) {
       stage('parent-relayed');
 
       const wB = sendWire(await b.client.sendMessage({
-        contact: roomCid, text: answerText, reply_to_wire_id: wAB,
+        contact: roomAddress, text: answerText, reply_to_wire_id: wAB,
       }));
       const bOutgoing = await findOutgoing(b, wB);
       assert.deepEqual(bOutgoing.reply_to, { wire_id: wAB }, 'B outgoing native reply omits sentence');
       const [answerA, answerC] = await Promise.all([
-        findRoomMessage(a, answerText, b.cid),
-        findRoomMessage(c, answerText, b.cid),
+        findRoomMessage(a, answerText, b.address),
+        findRoomMessage(c, answerText, b.address),
       ]);
       const wBA = answerA.wire_id;
       const wBC = answerC.wire_id;
@@ -493,18 +492,18 @@ if (process.argv.includes('--reply-relay-driver')) {
       await sleep(1_500);
       assert.equal((await history(b)).some((message) => {
         const body = roomBody(message);
-        return body?.text === answerText && body.author?.identity === b.cid;
+        return body?.text === answerText && body.author?.identity === b.address;
       }), false, 'B receives no inbound echo of its own answer');
       stage('answer-relayed');
 
       const wC = sendWire(await c.client.sendMessage({
-        contact: roomCid, text: nestedText, reply_to_wire_id: wBC,
+        contact: roomAddress, text: nestedText, reply_to_wire_id: wBC,
       }));
       const cOutgoing = await findOutgoing(c, wC);
       assert.deepEqual(cOutgoing.reply_to, { wire_id: wBC });
       const [nestedA, nestedB] = await Promise.all([
-        findRoomMessage(a, nestedText, c.cid),
-        findRoomMessage(b, nestedText, c.cid),
+        findRoomMessage(a, nestedText, c.address),
+        findRoomMessage(b, nestedText, c.address),
       ]);
       const wCA = nestedA.wire_id;
       const wCB = nestedB.wire_id;
@@ -531,7 +530,7 @@ if (process.argv.includes('--reply-relay-driver')) {
       assert.deepEqual(archived[nestedText].source_reply_to, { wire_id: wBC });
       evidence.sdk = {
         room_id: roomId,
-        room_cid: roomCid,
+        room_address: roomAddress,
         expected_bodies: { parent: parentText, answer: answerText, nested: nestedText },
         observed_bodies: {
           B_parent: roomBody(parentB).text,
@@ -626,16 +625,16 @@ if (process.argv.includes('--reply-relay-driver')) {
           'C receives exactly the ordinary barrier notifications, with no scoped wire/file metadata');
         for (const event of events) {
           assert.equal(event.event, 'message_received');
-          assert.equal(event.sender_id, roomCid);
+          assert.equal(`${event.sender_identity}@${event.sender_id}`, roomAddress);
           assert.deepEqual(Object.keys(event).sort(),
-            ['event', 'sender_id', 'sender_name', 'from', 'msg_id', 'wire_id', 'date'].sort(),
+            ['event', 'sender_id', 'sender_identity', 'sender_name', 'from', 'msg_id', 'wire_id', 'date'].sort(),
             'arrival notifications remain content-free');
         }
       }
       async function ordinaryBarrier(label) {
         const text = `ordinary barrier ${label} ${suffix}`;
-        sendWire(await a.client.sendMessage({ contact: roomCid, text }));
-        const row = await findRoomMessage(c, text, a.cid);
+        sendWire(await a.client.sendMessage({ contact: roomAddress, text }));
+        const row = await findRoomMessage(c, text, a.address);
         assert.equal(roomBody(row).thread, undefined, 'no reply target means no implicit thread');
         assert.equal(row.reply_to, null);
         barriers.push(row);
@@ -644,7 +643,7 @@ if (process.argv.includes('--reply-relay-driver')) {
       }
       async function startThread(arguments_) {
         const requestWire = sendWire(await a.client.sendCommand({
-          contact: roomCid, command: 'start_thread', arguments: arguments_,
+          contact: roomAddress, command: 'start_thread', arguments: arguments_,
         }));
         const row = await waitFor(async () => (await history(a)).find((item) =>
           item.direction === 'in' && item.message_kind === 'command_result'
@@ -655,38 +654,38 @@ if (process.argv.includes('--reply-relay-driver')) {
         assert.equal(outcome.result.status, 'accepted');
         return { request_wire: requestWire, result_wire: row.wire_id, thread_id: outcome.result.thread_id };
       }
-      await runCowork(['room', 'command-grant', roomId, a.cid, 'start_thread']);
+      await runCowork(['room', 'command-grant', roomId, a.address, 'start_thread']);
       const current = await runCowork(['room', 'show', roomId]);
-      const selected = current.seats.filter((seat) => [a.cid, b.cid].includes(seat.identity))
+      const selected = current.seats.filter((seat) => [a.address, b.address].includes(seat.identity))
         .map((seat) => seat.participant_id);
       assert.equal(selected.length, 2);
-      const command = await waitFor(async () => (await a.client.listContactCommands({ contact: roomCid }))
+      const command = await waitFor(async () => (await a.client.listContactCommands({ contact: roomAddress }))
         .find((item) => item.name === 'start_thread'), 'generic start_thread catalog');
       assert(command.input_schema);
       const args = { topic: `Scoped ${suffix}`, participant_ids: selected, idempotency_key: `e2e-${suffix}` };
       const firstCommand = await startThread(args);
       const [rootA, rootB] = await Promise.all([
-        findRoomMessage(a, `Thread: ${args.topic}`, a.cid), findRoomMessage(b, `Thread: ${args.topic}`, a.cid),
+        findRoomMessage(a, `Thread: ${args.topic}`, a.address), findRoomMessage(b, `Thread: ${args.topic}`, a.address),
       ]);
       const tid = roomBody(rootA).thread.thread_id;
       assert.equal(firstCommand.thread_id, tid);
       assert.equal(roomBody(rootB).thread.thread_id, tid);
       assert.notEqual(rootA.wire_id, rootB.wire_id);
       const text1 = `Scoped B ${suffix}`;
-      const bSource = sendWire(await b.client.sendMessage({ contact: roomCid, text: text1, reply_to_wire_id: rootB.wire_id }));
-      const bAtA = await findRoomMessage(a, text1, b.cid);
+      const bSource = sendWire(await b.client.sendMessage({ contact: roomAddress, text: text1, reply_to_wire_id: rootB.wire_id }));
+      const bAtA = await findRoomMessage(a, text1, b.address);
       assert.deepEqual(bAtA.reply_to, { wire_id: rootA.wire_id });
       assert.equal(roomBody(bAtA).thread.thread_id, tid);
       const text2 = `Scoped A nested ${suffix}`;
-      sendWire(await a.client.sendMessage({ contact: roomCid, text: text2, reply_to_wire_id: bAtA.wire_id }));
-      const aAtB = await findRoomMessage(b, text2, a.cid);
+      sendWire(await a.client.sendMessage({ contact: roomAddress, text: text2, reply_to_wire_id: bAtA.wire_id }));
+      const aAtB = await findRoomMessage(b, text2, a.address);
       assert.deepEqual(aAtB.reply_to, { wire_id: bSource });
       assert.equal(roomBody(aAtB).thread.thread_id, tid);
       const fileName = `scoped-${suffix}.txt`;
-      const fileWire = sendWire(await b.client.sendFile({ contact: roomCid, filename: fileName,
+      const fileWire = sendWire(await b.client.sendFile({ contact: roomAddress, filename: fileName,
         mime: 'text/plain', data_base64: Buffer.from('private thread attachment').toString('base64'),
         reply_to_wire_id: rootB.wire_id }));
-      await findRoomMessage(b, 'thread_files_unsupported', roomCid);
+      await findRoomMessage(b, 'thread_files_unsupported', roomAddress);
       const retryArgs = { ...args, participant_ids: [...selected].reverse() };
       const retryCommand = await startThread(retryArgs);
       assert.equal(retryCommand.thread_id, tid);
@@ -707,15 +706,15 @@ if (process.argv.includes('--reply-relay-driver')) {
       await waitFor(async () => (await runCowork(['status'])).running === true, 'restarted isolated Cowork readiness');
       await waitFor(async () => {
         const room = await runCowork(['room', 'show', roomId]);
-        return room.state === 'active' && room.identity_cid === roomCid
-          && peers.every((peer) => room.seats.some((seat) => seat.identity === peer.cid && seat.state === 'active'));
+        return room.state === 'active' && room.identity_cid === created.identity_cid
+          && peers.every((peer) => room.seats.some((seat) => seat.identity === peer.address && seat.state === 'active'));
       }, 'restored room and seats');
       const restartCommand = await startThread(retryArgs);
       assert.equal(restartCommand.thread_id, tid);
       assert.notEqual(restartCommand.request_wire, retryCommand.request_wire);
       const restartText = `Scoped B after restart ${suffix}`;
-      sendWire(await b.client.sendMessage({ contact: roomCid, text: restartText, reply_to_wire_id: rootB.wire_id }));
-      const restartedAtA = await findRoomMessage(a, restartText, b.cid);
+      sendWire(await b.client.sendMessage({ contact: roomAddress, text: restartText, reply_to_wire_id: rootB.wire_id }));
+      const restartedAtA = await findRoomMessage(a, restartText, b.address);
       assert.deepEqual(restartedAtA.reply_to, { wire_id: rootA.wire_id });
       assert.equal(roomBody(restartedAtA).thread.thread_id, tid);
       await assertExcluded();

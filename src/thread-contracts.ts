@@ -1,12 +1,10 @@
 import { z } from 'zod';
+import { IdentityAddressSchema } from './address-schema.ts';
 
 const ParticipantIdSchema = z.string().regex(
   /^[0-7][0-9a-hjkmnp-tv-z]{25}$/,
   'must be a 26-character lowercase Crockford ULID',
 );
-const ContainerIdSchema = z.string()
-  .regex(/^[0-9a-f]{64}$/i, 'must be a 64-character hexadecimal CID')
-  .transform((value) => value.toUpperCase());
 const TopicTextSchema = z.string()
   .refine(
     (value) => Array.from(value).length >= 1
@@ -27,7 +25,7 @@ const IdempotencyKeySchema = z.string().regex(
 
 export const ThreadMemberSchema = z.object({
   participant_id: ParticipantIdSchema,
-  identity: ContainerIdSchema,
+  identity: IdentityAddressSchema,
 }).strict();
 
 export const ThreadRootSchema = z.object({

@@ -17,7 +17,7 @@ const packet = new SdkRoomPacket(name, cid, client, {log: entry => events.push(J
 try {
   await assert.rejects(() => client.listContacts(), error => error.code === 'NOT_BOUND');
   await packet.refresh();
-  assert.equal((await client.currentIdentity()).cid, cid);
+  assert.equal((await client.currentIdentity()).principalCid, cid);
   assert.equal(events.filter(e => e.event === 'identity_rebind_succeeded').length, 1);
   await packet.close();
   await assert.rejects(() => packet.refresh(), error => error.code === 'BINDING_REASSIGNED');

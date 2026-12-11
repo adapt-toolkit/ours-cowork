@@ -13,6 +13,7 @@ import {
   MAX_FILE_BYTES,
   sdkIdentityNameError,
 } from './contracts.ts';
+import { identityAddress } from './ours-address.ts';
 import { SHARED_ROOM_COMMANDS } from './command-names.ts';
 import { traced, type OperationTrace } from './diagnostics.ts';
 import { ROOM_RPC_METHODS, PRIVATE_ROOM_RPC_METHODS } from './openapi.ts';
@@ -82,7 +83,7 @@ export interface RoomPacket {
   mintInvite(mode: InviteMode): Promise<{ blob: string; invite_id: string; reusable: boolean }>;
   addContact(invite: string): Promise<{
     invite_id: string;
-    container_id: string;
+    address: string;
     inviter_name: string;
     pending_name: string;
   }>;
@@ -92,9 +93,10 @@ export interface RoomPacket {
   readonly supportsInviteProvenance: boolean;
   listContacts(): Array<{
     name: string;
-    container_id: string;
+    address: string;
     accepted_via_invite_id?: string;
   }>;
+  listLocalPeers(): Promise<Array<{ name: string; address: string }>>;
   /** Reconcile only contacts before retry-sensitive removal work. */
   refreshContacts(): Promise<void>;
   /** Replace the room identity's public catalog with the bounded cowork command set. */
@@ -148,11 +150,11 @@ export class ContactAlreadyAbsentError extends Error {
   }
 }
 
-function isExactSdkMissingContact(error: unknown, contactCid: string): boolean {
+function isExactSdkMissingContact(error: unknown, identityName: string, address: string): boolean {
   return error instanceof Error
     && 'code' in error
-    && error.code === 'TX_FAILED'
-    && error.message === `remove_contact failed: Error: Unknown contact: ${contactCid}`;
+    && error.code === 'NO_SUCH_CONTACT'
+    && error.message === `identity "${identityName}" has no contact ${address}.`;
 }
 
 export class RoomIdentityMismatchError extends Error {
@@ -229,10 +231,9 @@ export class PacketRegistry {
       const created = await client.createIdentity({
         name: identityName,
         bio,
-        exposeLocal: false,
-        localAutoAccept: true,
+        type: 'application',
       });
-      const cid = created.info.cid;
+      const cid = created.info.principalCid;
       const packet = new SdkRoomPacket(identityName, cid, client, {
         roomId, log: this.log, sleep: this.rebindSleep, random: this.rebindRandom,
         onReleased: () => this.forgetOwner(roomId, owner), trace: this.trace,
@@ -290,15 +291,15 @@ export class PacketRegistry {
     try {
       const bound = await traced(this.trace, 'sdk', 'choose_identity',
         () => client.chooseIdentity({ name: identityName, force: false }));
-      if (expectedCid !== undefined && bound.cid !== expectedCid) {
-        throw new Error(`restored room identity CID mismatch: expected "${expectedCid}", found "${bound.cid}"`);
+      if (expectedCid !== undefined && bound.principalCid !== expectedCid) {
+        throw new Error(`restored room identity CID mismatch: expected "${expectedCid}", found "${bound.principalCid}"`);
       }
-      const packet = new SdkRoomPacket(identityName, bound.cid, client, {
+      const packet = new SdkRoomPacket(identityName, bound.principalCid, client, {
         roomId, log: this.log, sleep: this.rebindSleep, random: this.rebindRandom,
         onReleased: () => this.forgetOwner(roomId, owner), trace: this.trace,
       });
       await packet.refresh();
-      if (reconnect) this.log(JSON.stringify({ event: 'room_owner_reconnected', room_id: roomId, identity_cid: bound.cid }));
+      if (reconnect) this.log(JSON.stringify({ event: 'room_owner_reconnected', room_id: roomId, identity_cid: bound.principalCid }));
       this.packets.set(roomId, packet);
       this.track(roomId, identityName);
       return packet;
@@ -438,7 +439,7 @@ export class SdkRoomPacket implements RoomPacket {
   private rebindWork?: Promise<{ name: string; cid: string; status: 'rebound' }>;
   private contacts: Array<{
     name: string;
-    container_id: string;
+    address: string;
     accepted_via_invite_id?: string;
   }> = [];
   private hasInviteProvenance = false;
@@ -482,8 +483,8 @@ export class SdkRoomPacket implements RoomPacket {
       this.observe('identity_rebind_attempt', { attempt });
       try {
         const bound = await this.sdkCall('choose_identity', () => this.client.chooseIdentity({ name: this.name, force: false }));
-        if (bound.cid !== this.cid) {
-          throw new RoomIdentityMismatchError(this.cid, bound.cid);
+        if (bound.principalCid !== this.cid) {
+          throw new RoomIdentityMismatchError(this.cid, bound.principalCid);
         }
         // Direct calls are intentional: calling refresh()/runBound() while the
         // single-flight promise is active would recursively wait on itself.
@@ -555,9 +556,9 @@ export class SdkRoomPacket implements RoomPacket {
     this.hasInviteProvenance = listed.origins !== undefined;
     this.contacts = listed.contacts.map((contact) => ({
       ...contact,
-      ...(listed.origins?.[contact.container_id] === undefined
+      ...(listed.origins?.[contact.address] === undefined
         ? {}
-        : { accepted_via_invite_id: listed.origins[contact.container_id] }),
+        : { accepted_via_invite_id: listed.origins[contact.address] }),
     }));
   }
 
@@ -567,14 +568,14 @@ export class SdkRoomPacket implements RoomPacket {
     return { blob: result.blob, invite_id: result.inviteId, reusable: mode === 'public' };
   }
 
-  async addContact(invite: string): Promise<{ invite_id: string; container_id: string; inviter_name: string; pending_name: string }> {
+  async addContact(invite: string): Promise<{ invite_id: string; address: string; inviter_name: string; pending_name: string }> {
     const decoded = unpackInvite(invite, MAX_EXTERNAL_INVITE_BYTES);
     const result = await this.runBound(() => this.client.addContact({ invite }), 'add_contact');
     await this.refresh();
     return {
       invite_id: createHash('sha256').update(decoded).digest('hex'),
-      container_id: result.cid,
-      inviter_name: result.display,
+      address: result.address,
+      inviter_name: result.remote,
       pending_name: result.display,
     };
   }
@@ -589,10 +590,17 @@ export class SdkRoomPacket implements RoomPacket {
   get supportsInviteProvenance(): boolean { return this.hasInviteProvenance; }
   listContacts(): Array<{
     name: string;
-    container_id: string;
+    address: string;
     accepted_via_invite_id?: string;
   }> {
     return this.contacts.map((contact) => ({ ...contact }));
+  }
+
+  async listLocalPeers(): Promise<Array<{ name: string; address: string }>> {
+    const rows = await this.runBound(() => this.client.listIdentities());
+    return rows.filter((row) => row.principalCid === this.cid && row.name !== this.name
+      && row.temp?.state !== 'stale' && row.temp?.state !== 'closing')
+      .map((row) => ({ name: row.displayName ?? row.name, address: identityAddress(row.name, row.principalCid) }));
   }
 
   private runtimeHandlers?: RoomRuntimeCommandHandlers;
@@ -741,7 +749,7 @@ export class SdkRoomPacket implements RoomPacket {
   }
 
   async send(contactCid: string, body: string, replyTo?: ReplyReference): Promise<{ status: RelayStatus; wire_id?: string }> {
-    return sendResult(await this.runBound(() => this.client.sendMessage({
+    return sendResult(this.runBound(() => this.client.sendMessage({
       contact: contactCid,
       text: body,
       ...(replyTo === undefined ? {} : {
@@ -755,7 +763,7 @@ export class SdkRoomPacket implements RoomPacket {
     const validName = FileNameSchema.parse(filename);
     const validMime = FileMimeSchema.parse(mime);
     if (data.length > MAX_FILE_BYTES) throw new RangeError(`room files must be at most ${MAX_FILE_BYTES} bytes (2 MiB)`);
-    return sendResult(await this.runBound(() => this.client.sendFile({
+    return sendResult(this.runBound(() => this.client.sendFile({
       contact: contactCid,
       data_base64: data.toString('base64'),
       filename: validName,
@@ -772,7 +780,7 @@ export class SdkRoomPacket implements RoomPacket {
     try {
       result = await this.runBound(() => this.client.removeContact({ contact: contactCid }), 'remove_contact');
     } catch (error) {
-      if (!isExactSdkMissingContact(error, contactCid)) throw error;
+      if (!isExactSdkMissingContact(error, this.name, contactCid)) throw error;
       throw new ContactAlreadyAbsentError(contactCid, error);
     }
     const notified = result.notified === true;
@@ -780,7 +788,7 @@ export class SdkRoomPacket implements RoomPacket {
     // not a replacement contact list. Evict only that target synchronously so
     // a later, unrelated refresh failure cannot resurrect it in this process.
     // The next close attempt refreshes the complete view before taking effects.
-    this.contacts = this.contacts.filter((contact) => contact.container_id !== contactCid);
+    this.contacts = this.contacts.filter((contact) => contact.address !== contactCid);
     return { status: notified ? 'queued' : 'send_failed', notified, key_material_retained: true };
   }
 
@@ -817,18 +825,24 @@ function isTransientTransportError(error: unknown): boolean {
     .has(String(error.code));
 }
 
-function sendResult(result: SendOutcome | FileSendOutcome): { status: RelayStatus; wire_id?: string } {
-  if (result.kind === 'refused' || result.kind === 'migrating') {
-    return { status: 'send_failed' };
+async function sendResult(work: Promise<SendOutcome | FileSendOutcome>): Promise<{ status: RelayStatus; wire_id?: string }> {
+  try {
+    const result = await work;
+    if (result.kind === 'refused') return { status: 'send_failed' };
+    return { status: 'queued', wire_id: result.wireId };
+  } catch (error) {
+    // The SDK confirmed delivery could not start for this address.
+    const code = sdkErrorCode(error);
+    if (code === 'NOT_A_CONTACT' || code === 'NO_SUCH_CONTACT') return { status: 'send_failed' };
+    throw error;
   }
-  return { status: 'queued', wire_id: result.wireId };
 }
 
 async function fileItem(file: IncomingFileMeta, bytes: Uint8Array): Promise<FileInboxItem> {
   assertIncomingFile(file, bytes);
   return {
     file_id: file.file_id,
-    sender_id: file.from.id,
+    sender_id: identityAddress(file.peer_identity, file.from.id),
     sender_name: file.from.name,
     filename: file.filename,
     mime: file.mime,
@@ -852,7 +866,7 @@ function messageItem(history: HistoryMessage, expectedState: 'unread' | 'read' =
   validateReply(history.reply_to, 'message');
   return {
     msg_id: history.msg_id,
-    sender_id: history.from.id,
+    sender_id: identityAddress(history.peer_identity, history.from.id),
     sender_name: history.from.name,
     text: history.text,
     date: normalizeDate(history.date),
@@ -868,6 +882,7 @@ function assertListedMessage(
   if (listed.seq !== history.seq
     || listed.msg_id !== history.msg_id
     || listed.wire_id !== history.wire_id
+    || listed.peer_identity !== history.peer_identity
     || listed.from.id !== history.from.id
     || listed.from.name !== history.from.name
     || normalizeDate(listed.date) !== normalizeDate(history.date)
@@ -896,7 +911,7 @@ function assertReceivedFile(expected: FileInboxItem, received: ReceivedFile): vo
   if (received.status !== 'processed'
     || received.file_id !== expected.file_id
     || received.wire_id !== expected.wire_id
-    || received.from.id !== expected.sender_id
+    || received.from.address !== expected.sender_id
     || received.from.name !== expected.sender_name
     || received.filename !== expected.filename
     || received.mime !== expected.mime

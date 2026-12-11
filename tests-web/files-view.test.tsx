@@ -19,14 +19,14 @@ function file(seq: number, filename = 'evidence.bin'): FileRecordDto {
     kind: 'file', file_id: `01jz6y7n8p9q0r1s2t3v${seq.toString(32).padStart(5, '0')}`,
     author: { identity: `cid-${seq}`, display_name: `Author ${seq}`, role: 'builder' },
     filename, mime: seq % 2 === 0 ? 'text/html' : 'application/octet-stream', size: 1,
-    sha256: SHA_A, data_base64: 'QQ==', recipient_identities: ['cid-room'], source_file_id: seq,
+    sha256: SHA_A, data_base64: 'QQ==', recipient_identities: ['1'.repeat(64)], source_file_id: seq,
     source_wire_id: `routing-${seq}`,
   };
 }
 
 function room(state: RoomDto['state'] = 'active'): RoomDto {
   return {
-    version: 1, room_id: ROOM_ID, room_name: 'Files room', identity_name: 'cowork-files', identity_cid: 'cid-room',
+    version: 1, room_id: ROOM_ID, room_name: 'Files room', identity_name: 'cowork-files', identity_cid: '1'.repeat(64),
     mission: { goal: 'Inspect files', briefing: 'Keep bytes inert' }, state, invites: [], seats: [], created_at: AT,
   };
 }
@@ -44,7 +44,7 @@ describe('Files view', () => {
     expect(screen.getByText('3 versions')).toBeVisible();
     expect(container).not.toHaveTextContent('QQ==');
     expect(container).not.toHaveTextContent('routing-');
-    expect(container).not.toHaveTextContent('cid-room');
+    expect(container).not.toHaveTextContent('1'.repeat(64));
 
     await user.click(screen.getByRole('button', { name: 'Expand versions for evidence.bin' }));
     expect(screen.getAllByText(/Version [123]/).map((node) => node.textContent)).toEqual(['Version 3', 'Version 2', 'Version 1']);

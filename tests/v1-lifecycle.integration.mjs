@@ -35,7 +35,7 @@ writeFileSync(configPath, JSON.stringify({
 const oursEnv = {...cleanEnv, HOME: state, OURS_CONFIG: configPath, OURS_DAEMON_ID: daemonId};
 const selection = {endpoint, expectedInstanceId: daemonId, credentialPath, sessionMode: 'external', env: {}};
 async function attach() { return attachOursClient({...selection, leaseToken: randomUUID()}); }
-const defaults = name => ({name, bio: 'Local cowork V1 fixture', exposeLocal: false, localAutoAccept: true});
+const defaults = (name, type = 'agent') => ({name, type, bio: 'Local cowork V1 fixture'});
 const bindings = () => JSON.parse(readFileSync(join(daemonState, 'bindings.json'), 'utf8'));
 const owner = name => bindings().externalLeases.find(lease => lease.identity === name)?.token;
 async function cli(args) {
@@ -56,10 +56,10 @@ async function makePeer(name) {
   const client = await attach();
   peers.push(client);
   const created = await client.createIdentity(defaults(name));
-  return {client, cid: created.info.cid};
+  return {client, address: created.info.address};
 }
 async function exchange(peer, room, text) {
-  await peer.client.sendMessage({contact: room.identity_cid, text});
+  await peer.client.sendMessage({contact: `${room.identity_name}@${room.identity_cid}`, text});
   await waitFor(async () => (await cli(['room', 'history', room.room_id, '--after', '0', '--limit', '1000']))
     .some(row => row.kind === 'message' && row.text === text), 'actual local participant message archive', 45000);
 }
@@ -72,11 +72,11 @@ try {
   await waitForPort(brokerPort);
   await startDaemon();
   observer = await attach();
-  await observer.createRootIdentity({...defaults('CoworkV1Root'), skipIfRootExists: false});
-  const rootCid = (await observer.currentIdentity()).cid;
+  await observer.createIdentity(defaults('CoworkV1Observer', 'application'));
+  const observerAddress = (await observer.currentIdentity()).address;
   const sibling = await attach(); peers.push(sibling);
   await sibling.createTemporaryIdentity(defaults('UntouchedSibling'));
-  const siblingCid = (await sibling.currentIdentity()).cid;
+  const siblingAddress = (await sibling.currentIdentity()).address;
   const peer = await makePeer('CoworkParticipant');
   stage('real V1 daemon and independent fixture owners ready');
 
@@ -95,11 +95,12 @@ try {
   assert.deepEqual(rooms.map(room => (bindings().externalLeases.find(x => x.identity === room.identity_name)).sessionMode), ['external', 'external']);
   stage('built cowork CLI hosts two rooms with distinct external owner IDs');
 
-  const invitation = await cli(['room', 'invite', rooms[0].room_id, '--mode', 'public', '--role', 'reviewer', '--min-accepts', '1']);
-  await peer.client.addContact({invite: invitation.blob});
+  const admitted = await cli(['room', 'admit-local', rooms[0].room_id, peer.address, '--role', 'reviewer']);
+  assert.equal(admitted.identity, peer.address);
+  assert.deepEqual((await peer.client.listContacts()).contacts, []);
   await waitFor(async () => (await cli(['room', 'show', rooms[0].room_id])).state === 'active', 'actual local room activation', 45000);
   await exchange(peer, rooms[0], 'before daemon restart');
-  stage('real local broker invitation and participant message reach cowork archive');
+  stage('same-Principal management admission and local participant message reach cowork archive');
 
   const beforeBoot = (await observer.version({startup: true})).startup.bootId;
   await stopProcess(daemon, 'SIGKILL');
@@ -114,7 +115,7 @@ try {
   await sleep(1500); // Existing local broker reconnection, not a mutation retry.
   await exchange(peer, rooms[0], 'after daemon restart');
   assert.deepEqual(rooms.map(room => owner(room.identity_name)), owners);
-  assert.equal((await sibling.currentIdentity()).cid, siblingCid);
+  assert.equal((await sibling.currentIdentity()).address, siblingAddress);
   stage('actual daemon restart retains live cowork owner IDs/CIDs and message behavior');
 
   const oldToken = readFileSync(credentialPath, 'utf8').trim();
@@ -129,8 +130,8 @@ try {
   await waitFor(() => !existsSync(join(state, 'cowork', 'daemon.lock')), 'cowork completed graceful shutdown');
   assert(owners.every(token => bindings().retired.includes(token)));
   assert(rooms.every(room => !owner(room.identity_name)));
-  assert.equal((await sibling.currentIdentity()).cid, siblingCid);
-  assert((await identityRows()).some(row => row.name === 'CoworkV1Root' && row.cid === rootCid));
+  assert.equal((await sibling.currentIdentity()).address, siblingAddress);
+  assert((await identityRows()).some(row => row.name === 'CoworkV1Observer' && `${row.name}@${row.principalCid}` === observerAddress));
   assert(rooms.every(room => (bindings().externalLeases ?? []).every(lease => lease.identity !== room.identity_name)));
   stage('awaited cowork stop retires exact room owners and preserves permanent/sibling identities');
 

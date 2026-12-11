@@ -1,3 +1,4 @@
+import { fixtureAddress } from './fixtures/principal.mjs';
 import test, { before, after } from 'node:test';
 import { JSDOM } from 'jsdom';
 import assert from 'node:assert/strict';
@@ -105,10 +106,10 @@ test('service snapshot recovery preserves canonical participants and exact order
  const views=new CoworkResourceViews(store,d=>service.resourceRoom(d.roomId));t.after(()=>views.close());
  const connection=views.open(out.response,'operator',async()=>true);const binding=views.register('operator',connection.connectionId,'room',1,{viewId:'room',resource:'room',roomId:ID});
  await views.bound('operator',connection.connectionId,'room',1,binding.baselineId);
- const seat={identity:'alice',display_name:'Alice',role:'Participant',invite_id:'invite',participant_id:ID,state:'active',accepted_at:room.created_at};
+ const seat={identity:fixtureAddress('alice'),display_name:'Alice',role:'Participant',invite_id:'invite',participant_id:ID,state:'active',accepted_at:room.created_at};
  await store.save({...room,seats:[seat]});await store.save({...room,seats:[seat]});
  // Force the second canonical history page through the existing 200-row API.
- for(let index=0;index<201;index++)await store.append(ID,{version:1,kind:'message',room_id:ID,at:room.created_at,message_id:`${ID.slice(0,19)}${String(index).padStart(7,'0')}`,author:{identity:'alice',display_name:'Alice',role:'Participant'},category:'chat',text:`Message ${index}`,recipient_identities:[]});
+ for(let index=0;index<201;index++)await store.append(ID,{version:1,kind:'message',room_id:ID,at:room.created_at,message_id:`${ID.slice(0,19)}${String(index).padStart(7,'0')}`,author:{identity:fixtureAddress('alice'),display_name:'Alice',role:'Participant'},category:'chat',text:`Message ${index}`,recipient_identities:[]});
  // A sustained burst may exhaust the three-capture budget; recover with a new epoch.
  const recovered=views.register('operator',connection.connectionId,'room',2,{viewId:'room',resource:'room',roomId:ID});
  await views.bound('operator',connection.connectionId,'room',2,recovered.baselineId);
@@ -178,7 +179,7 @@ test('resource projections keep file bytes on demand while public history still 
  const fs=await import('node:fs');const {createHash}=await import('node:crypto');const {RoomService}=await import('../src/service.ts');const {CoworkResourceViews}=await import('../src/resource-views.ts');
  let blobReads=0;const store=fixture(t,{fs:{...fs,openSync(path,...args){if(String(path).includes('/blobs/'))blobReads++;return fs.openSync(path,...args);}}});
  await store.create(room);const data=Buffer.from('private file content');
- const record=await store.append(ID,{version:1,kind:'file',room_id:ID,at:room.created_at,file_id:ID,author:{identity:'alice',display_name:'Alice',role:'builder'},filename:'evidence.bin',mime:'application/octet-stream',size:data.length,sha256:createHash('sha256').update(data).digest('hex'),data_base64:data.toString('base64'),recipient_identities:[],source_file_id:1});
+ const record=await store.append(ID,{version:1,kind:'file',room_id:ID,at:room.created_at,file_id:ID,author:{identity:fixtureAddress('alice'),display_name:'Alice',role:'builder'},filename:'evidence.bin',mime:'application/octet-stream',size:data.length,sha256:createHash('sha256').update(data).digest('hex'),data_base64:data.toString('base64'),recipient_identities:[],source_file_id:1});
  blobReads=0;const service=new RoomService(store,{});const out=output();const views=new CoworkResourceViews(store,d=>service.resourceRoom(d.roomId));t.after(()=>views.close());const connection=views.open(out.response,'owner',async()=>true);const binding=views.register('owner',connection.connectionId,'room',1,{viewId:'room',resource:'room',roomId:ID});
  const baseline=await views.bound('owner',connection.connectionId,'room',1,binding.baselineId);
  assert.equal(blobReads,0,'metadata projection must not read file blobs');

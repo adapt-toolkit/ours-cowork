@@ -98,7 +98,7 @@ export const PRIVATE_ROOM_RPC_METHODS: readonly RpcMethodDocumentation[] = [{
   description: 'Redeem an external ours invitation as this room and admit its inviter with the selected role. Preserve expected-CID and invitation provenance checks.',
   params: params({ room_id: roomIdProperty, role: roleProperty,
     invite: { type: 'string', description: 'External ours invitation; at most 49152 UTF-8 bytes.' },
-    expected_cid: { type: 'string', pattern: '^[0-9a-fA-F]{64}$' },
+    expected_cid: { type: 'string', pattern: '^.+@[0-9a-fA-F]{64}$' },
   }, ['room_id', 'role', 'invite']),
   result: 'The pending or active participant admission receipt.',
   example: { room_id: EXAMPLE_ROOM_ID, role: 'Reviewer', invite: '<external invitation>' },
@@ -342,11 +342,11 @@ export const ROOM_RPC_METHODS: readonly RpcMethodDocumentation[] = [
       + 'names and caller-supplied roles are never authority. * and room.* include permission administration and room lifecycle commands; * also covers future or replaced consumer commands.',
     params: params({
       room_id: roomIdProperty,
-      caller_cid: { type: 'string', pattern: '^[0-9A-Fa-f]{64}$', description: 'Authenticated caller CID.' },
+      caller_cid: { type: 'string', pattern: '^.+@[0-9A-Fa-f]{64}$', description: 'Authenticated caller address.' },
       command: commandGrantPatternProperty,
     }, ['room_id', 'caller_cid', 'command']),
     result: 'The complete sorted grant list after the idempotent update.',
-    example: { room_id: EXAMPLE_ROOM_ID, caller_cid: 'A'.repeat(64), command: 'list-members' },
+    example: { room_id: EXAMPLE_ROOM_ID, caller_cid: `reviewer@${'A'.repeat(64)}`, command: 'list-members' },
   },
   {
     method: 'room.command.revoke',
@@ -355,11 +355,11 @@ export const ROOM_RPC_METHODS: readonly RpcMethodDocumentation[] = [
       + 'before subsequent command dispatch can acquire the room mutex.',
     params: params({
       room_id: roomIdProperty,
-      caller_cid: { type: 'string', pattern: '^[0-9A-Fa-f]{64}$', description: 'Authenticated caller CID.' },
+      caller_cid: { type: 'string', pattern: '^.+@[0-9A-Fa-f]{64}$', description: 'Authenticated caller address.' },
       command: commandGrantPatternProperty,
     }, ['room_id', 'caller_cid', 'command']),
     result: 'The complete sorted grant list after the idempotent update.',
-    example: { room_id: EXAMPLE_ROOM_ID, caller_cid: 'A'.repeat(64), command: 'remove-member' },
+    example: { room_id: EXAMPLE_ROOM_ID, caller_cid: `reviewer@${'A'.repeat(64)}`, command: 'remove-member' },
   },
   {
     method: 'room.history',

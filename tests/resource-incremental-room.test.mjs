@@ -1,3 +1,4 @@
+import { fixtureAddress } from './fixtures/principal.mjs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import test from 'node:test';
@@ -12,7 +13,7 @@ const room=id=>({version:2,room_id:id,room_name:id,identity_name:`cowork-room-${
 function setup(t){const path=mkdtempSync(join(realpathSync(tmpdir()),'cowork-incremental-'));t.after(()=>rmSync(path,{recursive:true,force:true}));const store=new CoworkStore(path);const service=new RoomService(store,{});return {store,service};}
 function output(){const chunks=[];return Object.assign(new EventEmitter(),{chunks,destroyed:false,writableEnded:false,write(data){chunks.push(data);return true;},end(){this.writableEnded=true;this.emit('close');},frames(){return chunks.filter(s=>s.startsWith('event: resource\n')).map(s=>JSON.parse(s.split('data: ')[1]));}});}
 async function settled(response,predicate){for(let i=0;i<200;i++){if(predicate(response.frames()))return;await new Promise(resolve=>setTimeout(resolve,2));}assert.fail('expected resource publication');}
-async function append(store,seq,text){return store.append(A,{version:1,kind:'message',room_id:A,at:AT,message_id:`${A.slice(0,22)}${String(seq).padStart(4,'0')}`,author:{identity:'alice',display_name:'Alice',role:'builder'},category:'chat',text,recipient_identities:[]});}
+async function append(store,seq,text){return store.append(A,{version:1,kind:'message',room_id:A,at:AT,message_id:`${A.slice(0,22)}${String(seq).padStart(4,'0')}`,author:{identity:fixtureAddress('alice'),display_name:'Alice',role:'builder'},category:'chat',text,recipient_identities:[]});}
 
 test('room capture ignores unrelated commits but fences a same-room mutation',async t=>{
  const {store,service}=setup(t);await store.create(room(A));await store.create(room(B));const out=output();let reads=0,mutateA=false;

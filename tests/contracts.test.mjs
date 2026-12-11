@@ -1,3 +1,4 @@
+import { fixtureAddress } from './fixtures/principal.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
@@ -41,8 +42,8 @@ function room(overrides = {}) {
     version: 2,
     room_id: ROOM_ID,
     room_name: 'Release room',
-    identity_name: 'ours-cowork:Release room',
-    identity_cid: 'cid-room',
+    identity_name: 'cowork:Release room',
+    identity_cid: '1'.repeat(64),
     mission: { goal: 'Ship it', briefing: 'Work together.', briefing_version: 1 },
     role_briefings: {},
     rest_roles: [],
@@ -63,7 +64,7 @@ function roomAsV1(overrides = {}) {
     version: 1,
     room_id: ROOM_ID,
     identity_name: `cowork-room-${ROOM_ID}`,
-    identity_cid: 'cid-room',
+    identity_cid: '1'.repeat(64),
     mission: { goal: 'Ship it', briefing: 'Work together.' },
     state: 'provisioning',
     invites: [],
@@ -144,31 +145,31 @@ test('room names trim, NFC-normalize, count Unicode code points, and reject cont
 });
 
 test('room identity names preserve normalized text within the 64-code-point SDK boundary', () => {
-  assert.equal(MAX_ROOM_IDENTITY_TITLE_CHARACTERS, 52);
-  assert.equal(roomIdentityName('  Cafe\u0301 launch  '), 'ours-cowork:Café launch');
-  assert.equal(roomIdentityName('研发 🚀'), 'ours-cowork:研发 🚀');
-  assert.equal(Array.from(roomIdentityName('a'.repeat(51))).length, 63);
-  assert.equal(Array.from(roomIdentityName('a'.repeat(52))).length, 64);
-  assert.equal(roomIdentityName('a'.repeat(53)), `ours-cowork:${'a'.repeat(52)}`);
-  assert.equal(roomIdentityName('🤖'.repeat(64)), `ours-cowork:${'🤖'.repeat(52)}`);
-  assert.equal(roomIdentityName('e\u0301'.repeat(64)), `ours-cowork:${'é'.repeat(52)}`);
-  assert.equal(roomIdentityName(`${'a'.repeat(52)}/tail`), `ours-cowork:${'a'.repeat(52)}`);
+  assert.equal(MAX_ROOM_IDENTITY_TITLE_CHARACTERS, 57);
+  assert.equal(roomIdentityName('  Cafe\u0301 launch  '), 'cowork:Café launch');
+  assert.equal(roomIdentityName('研发 🚀'), 'cowork:研发 🚀');
+  assert.equal(Array.from(roomIdentityName('a'.repeat(56))).length, 63);
+  assert.equal(Array.from(roomIdentityName('a'.repeat(57))).length, 64);
+  assert.equal(roomIdentityName('a'.repeat(58)), `cowork:${'a'.repeat(57)}`);
+  assert.equal(roomIdentityName('🤖'.repeat(64)), `cowork:${'🤖'.repeat(57)}`);
+  assert.equal(roomIdentityName('e\u0301'.repeat(64)), `cowork:${'é'.repeat(57)}`);
+  assert.equal(roomIdentityName(`${'a'.repeat(57)}/tail`), `cowork:${'a'.repeat(57)}`);
   assert.throws(
     () => roomIdentityName(`${'a'.repeat(51)}/tail`),
     (error) => error instanceof CoworkIdentityNameError && error.code === 'NAME_INVALID',
   );
-  assert.equal(isPersistedRoomIdentityName(ROOM_ID, 'ours-cowork:Café launch'), true);
-  assert.equal(isStandardRoomIdentityName(ROOM_ID, 'ours-cowork:Café launch'), true);
-  const installedDefectSentinel = `ours-cowork:${'a'.repeat(64)}`;
+  assert.equal(isPersistedRoomIdentityName(ROOM_ID, 'cowork:Café launch'), true);
+  assert.equal(isStandardRoomIdentityName(ROOM_ID, 'cowork:Café launch'), true);
+  const installedDefectSentinel = `cowork:${'a'.repeat(64)}`;
   assert.equal(isPersistedRoomIdentityName(ROOM_ID, installedDefectSentinel), true);
   assert.equal(isStandardRoomIdentityName(ROOM_ID, installedDefectSentinel), false);
   for (const invalid of [
     '',
-    'ours-cowork:',
-    'ours-cowork:  Release room',
-    'ours-cowork:Cafe\u0301 launch',
-    `ours-cowork:${'a'.repeat(65)}`,
-    `ours-cowork:bad\u200bname`,
+    'cowork:',
+    'cowork:  Release room',
+    'cowork:Cafe\u0301 launch',
+    `cowork:${'a'.repeat(65)}`,
+    `cowork:bad\u200bname`,
     `ours-cowork-${ROOM_ID}`,
     `cowork-room-${ROOM_ID}`,
   ]) assert.equal(isPersistedRoomIdentityName(ROOM_ID, invalid), false, invalid);
@@ -304,7 +305,7 @@ test('only the exact packet-pending room sentinel may have an empty identity CID
     accepted_cids: [], state: 'live', created_at: AT,
   }] }));
   assert.throws(() => RoomSchema.parse({ ...pending, seats: [{
-    identity: 'cid', display_name: 'Alice', role: 'x', invite_id: 'invite-1', accepted_at: AT,
+    identity: fixtureAddress('alice'), display_name: 'Alice', role: 'x', invite_id: 'invite-1', accepted_at: AT,
   }] }));
   assert.throws(() => RoomSchema.parse({ ...pending, activated_at: AT }));
   assert.throws(() => RoomSchema.parse({ ...pending, closed_at: AT }));
@@ -339,8 +340,8 @@ test('pending external seats require digest/request metadata and never duplicate
     ...cancelled, requested_at: undefined, invite_sha256: undefined,
   }] })), /accepted_at/i);
   assert.deepEqual(AcceptExternalInviteInputSchema.parse({
-    role: 'reviewer', invite: 'abc', expected_cid: 'ab'.repeat(32),
-  }), { role: 'reviewer', invite: 'abc', expected_cid: 'AB'.repeat(32) });
+    role: 'reviewer', invite: 'abc', expected_cid: fixtureAddress('reviewer', 'ab'.repeat(32)),
+  }), { role: 'reviewer', invite: 'abc', expected_cid: fixtureAddress('reviewer', 'AB'.repeat(32)) });
   assert.throws(() => AcceptExternalInviteInputSchema.parse({ role: 'reviewer', invite: 'abc', expected_cid: 'nope' }));
 });
 
@@ -353,10 +354,10 @@ test('communication records form a strict discriminated version-1 union', () => 
     record_id: `${ROOM_ID}:1`,
     at: AT,
     message_id: MESSAGE_ID,
-    author: { identity: 'cid-alice', display_name: 'Alice', role: 'researcher' },
+    author: { identity: fixtureAddress('alice'), display_name: 'Alice', role: 'researcher' },
     category: 'chat',
     text: 'hello',
-    recipient_identities: ['cid-bob'],
+    recipient_identities: [fixtureAddress('bob')],
     source_msg_id: 7,
     source_wire_id: 'wire-7',
     source_reply_to: { wire_id: 'wire-parent', sentence: 2 },
@@ -364,10 +365,10 @@ test('communication records form a strict discriminated version-1 union', () => 
   assert.deepEqual(CommunicationRecordSchema.parse(message), message);
 
   const records = [
-    { kind: 'relay_intent', message_id: MESSAGE_ID, recipient_identity: 'cid-bob' },
-    { kind: 'relay_result', intent_record_id: `${ROOM_ID}:2`, message_id: MESSAGE_ID, recipient_identity: 'cid-bob', status: 'queued', wire_id: 'wire-out' },
-    { kind: 'close_notice_intent', recipient_identity: 'cid-bob' },
-    { kind: 'close_notice_result', intent_record_id: `${ROOM_ID}:4`, recipient_identity: 'cid-bob', status: 'send_failed', notified: false, key_material_retained: true, uncertain_after_restart: true },
+    { kind: 'relay_intent', message_id: MESSAGE_ID, recipient_identity: fixtureAddress('bob') },
+    { kind: 'relay_result', intent_record_id: `${ROOM_ID}:2`, message_id: MESSAGE_ID, recipient_identity: fixtureAddress('bob'), status: 'queued', wire_id: 'wire-out' },
+    { kind: 'close_notice_intent', recipient_identity: fixtureAddress('bob') },
+    { kind: 'close_notice_result', intent_record_id: `${ROOM_ID}:4`, recipient_identity: fixtureAddress('bob'), status: 'send_failed', notified: false, key_material_retained: true, uncertain_after_restart: true },
   ].map((body, index) => ({
     version: 1, room_id: ROOM_ID, seq: index + 2,
     record_id: `${ROOM_ID}:${index + 2}`, at: AT, ...body,
@@ -383,8 +384,8 @@ test('communication records form a strict discriminated version-1 union', () => 
   assert.throws(() => CommunicationRecordSchema.parse({ ...message, kind: 'delivery_result' }));
   assert.throws(() => CommunicationRecordSchema.parse({ ...message, record_id: `${ROOM_ID}:2` }));
   assert.throws(() => CommunicationRecordSchema.parse({ ...message, category: 'system' }));
-  assert.throws(() => CommunicationRecordSchema.parse({ ...message, recipient_identities: ['cid-bob', 'cid-bob'] }));
-  assert.throws(() => CommunicationRecordSchema.parse({ ...message, recipient_identities: ['', 'cid-bob'] }));
+  assert.throws(() => CommunicationRecordSchema.parse({ ...message, recipient_identities: [fixtureAddress('bob'), fixtureAddress('bob')] }));
+  assert.throws(() => CommunicationRecordSchema.parse({ ...message, recipient_identities: ['', fixtureAddress('bob')] }));
   assert.throws(() => CommunicationRecordSchema.parse({ ...message, source_reply_to: { wire_id: 'wire-parent', sentence: 0 } }));
   const { recipient_identities: _recipients, ...missingRecipients } = message;
   assert.throws(() => CommunicationRecordSchema.parse(missingRecipients));
@@ -406,7 +407,7 @@ test('intake rejections record one source disposition without rejected content',
     source_kind: 'message',
     source_msg_id: 41,
     source_wire_id: 'wire-in-41',
-    sender_identity: 'cid-alice',
+    sender_identity: fixtureAddress('alice'),
     sender_participant_id: '01jz6y7n8p9q0r1s2t3v4w5x70',
     fingerprint: 'a'.repeat(64),
     error: 'reply_target_unavailable',
@@ -450,7 +451,7 @@ test('thread command topics trim at input while stored root topics must already 
     creator_participant_id: '01jz6y7n8p9q0r1s2t3v4w5x70',
     members: [{
       participant_id: '01jz6y7n8p9q0r1s2t3v4w5x70',
-      identity: 'A'.repeat(64),
+      identity: fixtureAddress('A'),
     }],
     idempotency_key: 'request-1',
     fingerprint: 'a'.repeat(64),
@@ -469,7 +470,7 @@ test('reply-unavailable relay results are terminal archive records', () => {
     at: AT,
     intent_record_id: `${ROOM_ID}:9`,
     message_id: MESSAGE_ID,
-    recipient_identity: 'cid-bob',
+    recipient_identity: fixtureAddress('bob'),
     status: 'skipped_reply_unavailable',
   };
   assert.deepEqual(CommunicationRecordSchema.parse(result), result);
@@ -480,8 +481,8 @@ test('reply-unavailable relay results are terminal archive records', () => {
 test('message thread contracts distinguish immutable roots, descendants, and ordinary rows', () => {
   const creatorParticipantId = '01jz6y7n8p9q0r1s2t3v4w5x70';
   const otherParticipantId = '01jz6y7n8p9q0r1s2t3v4w5x71';
-  const creatorIdentity = 'A'.repeat(64);
-  const otherIdentity = 'B'.repeat(64);
+  const creatorIdentity = fixtureAddress('alice');
+  const otherIdentity = fixtureAddress('bob');
   const common = {
     version: 1,
     kind: 'message',
@@ -536,8 +537,8 @@ test('message thread contracts distinguish immutable roots, descendants, and ord
 test('message thread contracts reject malformed or ambiguous scope state', () => {
   const creatorParticipantId = '01jz6y7n8p9q0r1s2t3v4w5x70';
   const otherParticipantId = '01jz6y7n8p9q0r1s2t3v4w5x71';
-  const creatorIdentity = 'A'.repeat(64);
-  const otherIdentity = 'B'.repeat(64);
+  const creatorIdentity = fixtureAddress('alice');
+  const otherIdentity = fixtureAddress('bob');
   const common = {
     version: 1,
     kind: 'message',
@@ -648,13 +649,13 @@ test('files cannot carry thread scope in version 1', () => {
     record_id: `${ROOM_ID}:1`,
     at: AT,
     file_id: MESSAGE_ID,
-    author: { identity: 'A'.repeat(64), display_name: 'Alice', role: 'reviewer' },
+    author: { identity: fixtureAddress('A'), display_name: 'Alice', role: 'reviewer' },
     filename: 'evidence.txt',
     mime: 'text/plain',
     size: bytes.length,
     sha256: createHash('sha256').update(bytes).digest('hex'),
     data_base64: bytes.toString('base64'),
-    recipient_identities: ['B'.repeat(64)],
+    recipient_identities: [fixtureAddress('bob')],
     source_file_id: 7,
   };
   assert.deepEqual(CommunicationRecordSchema.parse(file), file);
@@ -674,13 +675,13 @@ test('file archive records bind canonical bytes, size, digest, and one relay sub
     record_id: `${ROOM_ID}:1`,
     at: AT,
     file_id: MESSAGE_ID,
-    author: { identity: 'cid-alice', display_name: 'Alice', role: 'researcher' },
+    author: { identity: fixtureAddress('alice'), display_name: 'Alice', role: 'researcher' },
     filename: 'evidence.bin',
     mime: 'application/octet-stream',
     size: bytes.length,
     sha256: createHash('sha256').update(bytes).digest('hex'),
     data_base64: bytes.toString('base64'),
-    recipient_identities: ['cid-bob'],
+    recipient_identities: [fixtureAddress('bob')],
     source_file_id: 7,
     source_wire_id: 'wire-file-7',
     source_reply_to: { wire_id: 'wire-parent-file' },
@@ -694,7 +695,7 @@ test('file archive records bind canonical bytes, size, digest, and one relay sub
 
   const intent = {
     version: 1, kind: 'relay_intent', room_id: ROOM_ID, seq: 2,
-    record_id: `${ROOM_ID}:2`, at: AT, file_id: MESSAGE_ID, recipient_identity: 'cid-bob',
+    record_id: `${ROOM_ID}:2`, at: AT, file_id: MESSAGE_ID, recipient_identity: fixtureAddress('bob'),
   };
   assert.equal(CommunicationRecordSchema.parse(intent).file_id, MESSAGE_ID);
   assert.throws(() => CommunicationRecordSchema.parse({ ...intent, message_id: MESSAGE_ID }), /exactly one/i);
@@ -710,7 +711,7 @@ const PID_3 = '01jz6y7n8p9q0r1s2t3v4w5x72';
 
 function seatV2(overrides = {}) {
   return {
-    identity: 'cid-alice',
+    identity: fixtureAddress('alice'),
     display_name: 'Alice',
     role: 'reviewer',
     invite_id: 'invite-1',
@@ -727,7 +728,7 @@ function roomV2(overrides = {}) {
     room_id: ROOM_ID,
     room_name: 'Release room',
     identity_name: `cowork-room-${ROOM_ID}`,
-    identity_cid: 'cid-room',
+    identity_cid: '1'.repeat(64),
     mission: { goal: 'Ship it', briefing: 'Work together.', briefing_version: 1 },
     role_briefings: {},
     rest_roles: [],
@@ -746,7 +747,7 @@ function roomV2(overrides = {}) {
 test('runtime-command grants default empty and bind unique commands to active CIDs', () => {
   assert.deepEqual(RoomSchema.parse(roomV2()).command_grants, []);
   assert.deepEqual(RoomSchema.parse(roomV2()).role_command_grants, []);
-  const cid = 'A'.repeat(64);
+  const cid = fixtureAddress('alice', 'A'.repeat(64));
   const granted = roomV2({
     seats: [seatV2({ identity: cid })],
     command_grants: [{ caller_cid: cid.toLowerCase(), command: 'list-members' }],
@@ -801,11 +802,11 @@ test('room schema v2 round-trips briefing versions, anonymity, and membership fi
     seats: [
       seatV2({ alias: 'reviewer #1' }),
       seatV2({
-        identity: 'cid-bob', display_name: 'Bob', participant_id: PID_2,
+        identity: fixtureAddress('bob'), display_name: 'Bob', participant_id: PID_2,
         alias: 'reviewer #2', state: 'removed', removed_at: AT, removed_epoch: 1,
       }),
       seatV2({
-        identity: 'cid-carol', display_name: 'Carol', participant_id: PID_3,
+        identity: fixtureAddress('carol'), display_name: 'Carol', participant_id: PID_3,
         alias: 'reviewer #3',
       }),
     ],
@@ -840,13 +841,13 @@ test('room schema v2 rejects v1 payloads and invalid membership/anonymity combos
   })));
   // participant ids are unique; active aliases are unique
   assert.throws(() => RoomSchema.parse(roomV2({
-    seats: [seatV2(), seatV2({ identity: 'cid-bob', display_name: 'Bob' })],
+    seats: [seatV2(), seatV2({ identity: fixtureAddress('bob'), display_name: 'Bob' })],
   })));
   assert.throws(() => RoomSchema.parse(roomV2({
     anonymous: true,
     seats: [
       seatV2({ alias: 'reviewer #1' }),
-      seatV2({ identity: 'cid-bob', display_name: 'Bob', participant_id: PID_2, alias: 'reviewer #1' }),
+      seatV2({ identity: fixtureAddress('bob'), display_name: 'Bob', participant_id: PID_2, alias: 'reviewer #1' }),
     ],
   })));
   // role briefing keys obey role bounds
@@ -882,10 +883,10 @@ test('migrateRoomV1 maps v1 rooms onto additive v2 defaults', () => {
     activated_at: AT,
     invites: [{
       invite_id: 'invite-1', mode: 'public', role: 'reviewer', min_accepts: 1,
-      accepted_cids: ['cid-alice'], state: 'live', created_at: AT,
+      accepted_cids: [fixtureAddress('alice')], state: 'live', created_at: AT,
     }],
     seats: [{
-      identity: 'cid-alice', display_name: 'Alice', role: 'reviewer',
+      identity: fixtureAddress('alice'), display_name: 'Alice', role: 'reviewer',
       invite_id: 'invite-1', accepted_at: AT,
     }],
   });
@@ -909,8 +910,8 @@ test('message records gain role_briefing and membership categories with pinned p
   const common = {
     version: 1, room_id: ROOM_ID, seq: 1, record_id: `${ROOM_ID}:1`, at: AT,
     kind: 'message', message_id: MESSAGE_ID,
-    author: { identity: 'cid-room', display_name: 'room-name', role: 'room' },
-    recipient_identities: ['cid-alice'],
+    author: { identity: fixtureAddress('room'), display_name: 'room-name', role: 'room' },
+    recipient_identities: [fixtureAddress('alice')],
   };
   // pre-evolution records parse unchanged
   assert.equal(CommunicationRecordSchema.parse({ ...common, category: 'briefing', text: 'b' }).category, 'briefing');
@@ -943,7 +944,7 @@ test('legacy membership journals remain readable but cannot be appended', () => 
   const intent = {
     version: 1, room_id: ROOM_ID, seq: 5, record_id: `${ROOM_ID}:5`, at: AT,
     kind: 'membership_intent', action: 'remove', participant_id: PID_1,
-    recipient_identity: 'cid-alice', role: 'reviewer', epoch: 1, notify: true,
+    recipient_identity: fixtureAddress('alice'), role: 'reviewer', epoch: 1, notify: true,
     alias: 'reviewer #1',
   };
   assert.deepEqual(CommunicationRecordSchema.parse(intent).participant_id, PID_1);

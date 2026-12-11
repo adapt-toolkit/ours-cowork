@@ -1,3 +1,4 @@
+import { fixtureAddress } from './fixtures/principal.mjs';
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import test from 'node:test';
@@ -14,9 +15,10 @@ import { ContactAlreadyAbsentError, LegacyCoworkStateError, packInvite } from '.
 import { ThreadFailure } from '../src/thread-contracts.ts';
 
 const ROOM_ID = '01jz6y7n8p9q0r1s2t3v4w5x6y';
-const ALICE_CID = 'A'.repeat(64);
-const BOB_CID = 'B'.repeat(64);
-const OUTSIDER_CID = 'C'.repeat(64);
+const CALLER_PRINCIPAL_CID = 'A'.repeat(64);
+const ALICE_CID = fixtureAddress('alice', CALLER_PRINCIPAL_CID);
+const BOB_CID = fixtureAddress('bob', CALLER_PRINCIPAL_CID);
+const OUTSIDER_CID = fixtureAddress('outsider', CALLER_PRINCIPAL_CID);
 const MESSAGE_IDS = [
   '01jz6y7n8p9q0r1s2t3v4w5x6z',
   '01jz6y7n8p9q0r1s2t3v4w5x70',
@@ -119,11 +121,13 @@ class FakePacket {
   revokeFailures = new Map();
   invites = [];
   contacts = [];
+  localPeers = [];
+  async listLocalPeers() { return this.localPeers; }
   nextInvite = 1;
   addCalls = [];
   addResult = {
     invite_id: 'external-invite-1',
-    container_id: 'AB'.repeat(32),
+    address: fixtureAddress('external', 'AB'.repeat(32)),
     inviter_name: 'External inviter',
     pending_name: '',
   };
@@ -167,7 +171,7 @@ class FakePacket {
   async send() { return { status: 'queued', wire_id: 'wire' }; }
   async removeContact(contact) {
     this.removeContactCalls = [...(this.removeContactCalls ?? []), contact];
-    this.contacts = this.contacts.filter((candidate) => candidate.container_id !== contact);
+    this.contacts = this.contacts.filter((candidate) => candidate.address !== contact);
     return { status: 'queued', notified: true, key_material_retained: true };
   }
   async sign() { return 'signature'; }
@@ -208,7 +212,7 @@ class FakeRegistry {
       throw failure;
     }
     assert.equal(this.packets.has(roomId), false, 'must never provision a duplicate packet');
-    const packet = new FakePacket(identityName, `cid-room-${roomId}`);
+    const packet = new FakePacket(identityName, '1'.repeat(64));
     this.packets.set(roomId, packet);
     this.identityNames.add(identityName);
     return packet;
@@ -266,12 +270,12 @@ test('create validates caller input first and provisions exactly one SDK room id
   const room = await create(f);
   assert.deepEqual(f.registry.createCalls, [{
     roomId: ROOM_ID,
-    identityName: 'ours-cowork:Room 01jz6y7n',
+    identityName: 'cowork:Room 01jz6y7n',
     bio: `ours-cowork mission room ${ROOM_ID}`,
   }]);
-  assert.equal(room.identity_name, 'ours-cowork:Room 01jz6y7n');
+  assert.equal(room.identity_name, 'cowork:Room 01jz6y7n');
   assert.equal(room.room_name, 'Room 01jz6y7n');
-  assert.equal(room.identity_cid, `cid-room-${ROOM_ID}`);
+  assert.equal(room.identity_cid, '1'.repeat(64));
   assert.equal(room.state, 'provisioning');
 });
 
@@ -281,10 +285,10 @@ test('external acceptance persists a zero-authority pending seat and returns onl
   const packet = f.registry.get(ROOM_ID);
   const secret = packInvite(Buffer.from('decoded external invite bytes'));
   const receipt = await f.service.acceptExternalInvite(ROOM_ID, {
-    role: 'reviewer', invite: secret, expected_cid: 'ab'.repeat(32),
+    role: 'reviewer', invite: secret, expected_cid: fixtureAddress('external', 'ab'.repeat(32)),
   });
   assert.equal(receipt.state, 'pending');
-  assert.equal(receipt.identity, 'AB'.repeat(32));
+  assert.equal(receipt.identity, fixtureAddress('external', 'AB'.repeat(32)));
   assert.equal(receipt.role, 'reviewer');
   assert.equal(JSON.stringify(receipt).includes(secret), false);
   const stored = await f.store.load(ROOM_ID);
@@ -307,20 +311,20 @@ test('external expected-CID mismatch writes no seat and the exact pending CID ac
   const secret = packInvite(Buffer.from('different decoded invite bytes'));
   await assert.rejects(
     f.service.acceptExternalInvite(ROOM_ID, {
-      role: 'reviewer', invite: secret, expected_cid: 'CD'.repeat(32),
+      role: 'reviewer', invite: secret, expected_cid: fixtureAddress('external', 'CD'.repeat(32)),
     }),
-    /CID did not match/,
+    /address did not match/,
   );
   assert.equal((await f.store.load(ROOM_ID)).seats.length, 0);
 
   const pending = await f.service.acceptExternalInvite(ROOM_ID, { role: 'reviewer', invite: secret });
   const originalParticipant = pending.participant_id;
-  packet.contacts = [{ name: 'External inviter', container_id: 'EF'.repeat(32) }];
+  packet.contacts = [{ name: 'External inviter', address: fixtureAddress('external', 'EF'.repeat(32)) }];
   let room = await f.service.reconcileRoom(ROOM_ID);
   assert.equal(room.seats[0].state, 'pending', 'same display name on another CID is not authority');
   assert.equal(room.membership_epoch, 0);
 
-  packet.contacts.push({ name: 'Renamed after authentication', container_id: 'AB'.repeat(32) });
+  packet.contacts.push({ name: 'Renamed after authentication', address: fixtureAddress('external', 'AB'.repeat(32)) });
   room = await f.service.reconcileRoom(ROOM_ID);
   assert.equal(room.seats.length, 1);
   assert.equal(room.seats[0].participant_id, originalParticipant);
@@ -331,14 +335,14 @@ test('external expected-CID mismatch writes no seat and the exact pending CID ac
   assert.equal(room.state, 'active');
   const briefings = f.store.records.get(ROOM_ID).filter((record) => record.kind === 'message');
   assert.deepEqual(briefings.map((record) => record.category), ['briefing', 'role_briefing']);
-  assert(briefings.every((record) => record.recipient_identities[0] === 'AB'.repeat(32)));
+  assert(briefings.every((record) => record.recipient_identities[0] === fixtureAddress('external', 'AB'.repeat(32))));
 });
 
 test('external acceptance refuses an already-known CID because a second SDK redemption is ambiguous', async () => {
   const f = fixture();
   await create(f);
   const packet = f.registry.get(ROOM_ID);
-  packet.contacts = [{ name: 'Existing contact', container_id: 'AB'.repeat(32) }];
+  packet.contacts = [{ name: 'Existing contact', address: fixtureAddress('external', 'AB'.repeat(32)) }];
   const secret = packInvite(Buffer.from('new but ambiguous redemption'));
   await assert.rejects(
     f.service.acceptExternalInvite(ROOM_ID, { role: 'reviewer', invite: secret }),
@@ -372,7 +376,7 @@ test('a failed removal of a just-established pending contact leaves the seat ret
     role: 'reviewer', invite: packInvite(Buffer.from('complete during cancellation')),
   });
   const packet = f.registry.get(ROOM_ID);
-  packet.contacts = [{ name: 'External inviter', container_id: pending.identity }];
+  packet.contacts = [{ name: 'External inviter', address: pending.identity }];
   packet.removeContact = async () => { throw new Error('daemon removal unavailable'); };
 
   await assert.rejects(
@@ -393,11 +397,11 @@ test('late redemption after cancellation can be severed and safely re-accepted b
     participant: cancelled.participant_id,
   })).status, 'cancelled_pending');
 
-  packet.contacts = [{ name: 'Late inviter', container_id: cancelled.identity }];
+  packet.contacts = [{ name: 'Late inviter', address: cancelled.identity }];
   let room = await f.service.reconcileRoom(ROOM_ID);
   assert.equal(room.seats[0].state, 'removed');
   packet.addResult = {
-    ...packet.addResult, invite_id: 'external-invite-2', container_id: cancelled.identity,
+    ...packet.addResult, invite_id: 'external-invite-2', address: cancelled.identity,
   };
   const secondSecret = packInvite(Buffer.from('operator retries after late completion'));
   await assert.rejects(
@@ -411,7 +415,7 @@ test('late redemption after cancellation can be severed and safely re-accepted b
   assert.equal(packet.contacts.length, 0);
 
   const readmitted = await f.service.acceptExternalInvite(ROOM_ID, { role: 'reviewer', invite: secondSecret });
-  packet.contacts = [{ name: 'Recovered inviter', container_id: readmitted.identity }];
+  packet.contacts = [{ name: 'Recovered inviter', address: readmitted.identity }];
   room = await f.service.reconcileRoom(ROOM_ID);
   assert.deepEqual(room.seats.map((seat) => seat.state), ['removed', 'active']);
   assert.equal(room.seats[1].participant_id, readmitted.participant_id);
@@ -429,13 +433,13 @@ test('sequential long-title collisions are deterministic and leave no losing roo
     now: () => TIMES[timeIndex++],
   });
 
-  const shared = 'x'.repeat(52);
-  const first = await service.createRoom({ name: `${shared}${'a'.repeat(12)}`, goal: 'One', briefing: 'Brief' });
+  const shared = 'x'.repeat(57);
+  const first = await service.createRoom({ name: `${shared}${'a'.repeat(7)}`, goal: 'One', briefing: 'Brief' });
   await assert.rejects(
-    service.createRoom({ name: `${shared}${'b'.repeat(12)}`, goal: 'Two', briefing: 'Brief' }),
+    service.createRoom({ name: `${shared}${'b'.repeat(7)}`, goal: 'Two', briefing: 'Brief' }),
     (error) => error instanceof OursError && error.code === 'NAME_TAKEN',
   );
-  assert.equal(first.identity_name, `ours-cowork:${shared}`);
+  assert.equal(first.identity_name, `cowork:${shared}`);
   assert.deepEqual((await service.listRooms()).map((room) => room.room_id), [first.room_id]);
   assert.equal(registry.packets.size, 1);
 });
@@ -459,10 +463,10 @@ test('concurrent same-prefix room creation serializes the full provisioning boun
   const service = new RoomService(store, registry, {
     roomId: () => ids.shift(), messageId: () => MESSAGE_IDS[0], now: () => TIMES[0],
   });
-  const shared = '🤖'.repeat(52);
-  const first = service.createRoom({ name: `${shared}${'a'.repeat(12)}`, goal: 'One', briefing: 'Brief' });
+  const shared = '🤖'.repeat(57);
+  const first = service.createRoom({ name: `${shared}${'a'.repeat(7)}`, goal: 'One', briefing: 'Brief' });
   await firstEntered;
-  const second = service.createRoom({ name: `${shared}${'b'.repeat(12)}`, goal: 'Two', briefing: 'Brief' });
+  const second = service.createRoom({ name: `${shared}${'b'.repeat(7)}`, goal: 'Two', briefing: 'Brief' });
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(registry.preflightCalls.length, 1, 'second preflight must wait behind the final-name lock');
   assert.equal(store.rooms.size, 1, 'only the first sentinel may exist while its provisioning is in flight');
@@ -572,7 +576,7 @@ test('explicit identity rebind safely completes an empty-CID packet-pending sent
   const receipt = await f.service.rebindIdentity(ROOM_ID);
   const recovered = await f.store.load(ROOM_ID);
   assert.equal(receipt.status, 'rebound');
-  assert.equal(recovered.identity_cid, `cid-room-${ROOM_ID}`);
+  assert.equal(recovered.identity_cid, '1'.repeat(64));
   assert.equal('status' in recovered, false);
   assert.deepEqual(f.registry.restoreCalls, [], 'an unproven sentinel must never be adopted through restore');
 });
@@ -586,12 +590,12 @@ test('recovery migrates an installed overlength sentinel from its immutable iden
   await f.store.save({
     ...pending,
     room_name: 'Later mutable label',
-    identity_name: `ours-cowork:${originalCreationName}`,
+    identity_name: `cowork:${originalCreationName}`,
   });
   const recovered = await f.service.recoverPacket(ROOM_ID);
   assert.equal(recovered.room_name, 'Later mutable label');
-  assert.equal(recovered.identity_name, `ours-cowork:${'a'.repeat(52)}`);
-  assert.equal(recovered.identity_cid, `cid-room-${ROOM_ID}`);
+  assert.equal(recovered.identity_name, `cowork:${'a'.repeat(57)}`);
+  assert.equal(recovered.identity_cid, '1'.repeat(64));
   assert.equal(f.registry.createCalls.at(-1).identityName, recovered.identity_name);
 });
 
@@ -600,8 +604,8 @@ test('recovery collision preserves the corrected installed sentinel for operator
   f.registry.failCreate = new Error('installed failure before SDK identity creation');
   await assert.rejects(create(f), /installed failure/);
   const pending = await f.store.load(ROOM_ID);
-  const corrected = `ours-cowork:${'a'.repeat(52)}`;
-  await f.store.save({ ...pending, identity_name: `ours-cowork:${'a'.repeat(64)}` });
+  const corrected = `cowork:${'a'.repeat(57)}`;
+  await f.store.save({ ...pending, identity_name: `cowork:${'a'.repeat(64)}` });
   f.registry.identityNames.add(corrected);
   await assert.rejects(f.service.recoverPacket(ROOM_ID), (error) => error instanceof RoomServiceError
     && error.cause instanceof OursError
@@ -642,16 +646,16 @@ test('recovery never rewrites unsupported empty-CID legacy identity formats', as
 test('installed sentinel migration validates the retained prefix and ignores an invalid truncated tail', async () => {
   for (const scenario of [
     { title: `${'a'.repeat(51)}/${'z'.repeat(12)}`, valid: false },
-    { title: `${'a'.repeat(52)}/${'z'.repeat(11)}`, valid: true },
+    { title: `${'a'.repeat(57)}/${'z'.repeat(6)}`, valid: true },
   ]) {
     const f = fixture();
     f.registry.failCreate = new Error('installed failure before SDK identity creation');
     await assert.rejects(create(f), /installed failure/);
     const pending = await f.store.load(ROOM_ID);
-    await f.store.save({ ...pending, identity_name: `ours-cowork:${scenario.title}` });
+    await f.store.save({ ...pending, identity_name: `cowork:${scenario.title}` });
     if (scenario.valid) {
       const recovered = await f.service.recoverPacket(ROOM_ID);
-      assert.equal(recovered.identity_name, `ours-cowork:${'a'.repeat(52)}`);
+      assert.equal(recovered.identity_name, `cowork:${'a'.repeat(57)}`);
       assert.notEqual(recovered.identity_cid, '');
     } else {
       await assert.rejects(
@@ -659,7 +663,7 @@ test('installed sentinel migration validates the retained prefix and ignores an 
         (error) => error instanceof CoworkIdentityNameError && error.code === 'NAME_INVALID',
       );
       const retained = await f.store.load(ROOM_ID);
-      assert.equal(retained.identity_name, `ours-cowork:${scenario.title}`);
+      assert.equal(retained.identity_name, `cowork:${scenario.title}`);
       assert.equal(retained.identity_cid, '');
       assert.equal(retained.status, 'packet_pending');
     }
@@ -695,7 +699,7 @@ test('recoverRoom resumes the durable provisioning boundary with exactly one liv
   assert.equal(f.registry.packets.size, 0);
 
   const recovered = await f.service.recoverRoom(ROOM_ID);
-  assert.equal(recovered.identity_cid, `cid-room-${ROOM_ID}`);
+  assert.equal(recovered.identity_cid, '1'.repeat(64));
   assert.equal(f.registry.packets.size, 1);
   assert.equal(f.registry.createCalls.length, 2);
 });
@@ -720,7 +724,7 @@ test('metadata-boundary crash resumes the already provisioned packet without dup
   );
   assert.equal(f.registry.packets.size, 1);
   const recovered = await f.service.recoverPacket(ROOM_ID);
-  assert.equal(recovered.identity_cid, `cid-room-${ROOM_ID}`);
+  assert.equal(recovered.identity_cid, '1'.repeat(64));
   assert.equal(f.registry.packets.size, 1);
   assert.equal(f.registry.createCalls.length, 1);
 });
@@ -729,7 +733,7 @@ test('packet-pending recovery never restores or adopts an identity without a dur
   const f = fixture();
   f.registry.failCreate = new Error('crash after metadata reservation');
   await assert.rejects(create(f), /metadata reservation/);
-  const restored = new FakePacket(`cowork-room-${ROOM_ID}`, 'cid-restored-from-live');
+  const restored = new FakePacket(`cowork-room-${ROOM_ID}`, fixtureAddress('restored-from-live'));
   f.registry.restoreResult = restored;
   f.registry.failCreate = new Error('generated name already exists');
   const createCount = f.registry.createCalls.length;
@@ -768,7 +772,7 @@ test('a crash-created orphan remains fail-closed until removal, then boot-style 
   f.registry.identityNames.delete((await f.store.load(ROOM_ID)).identity_name);
   f.registry.failCreate = undefined;
   const recovered = await f.service.recoverPacket(ROOM_ID);
-  assert.equal(recovered.identity_cid, `cid-room-${ROOM_ID}`);
+  assert.equal(recovered.identity_cid, '1'.repeat(64));
   assert.equal('status' in recovered, false);
   assert.deepEqual(f.registry.restoreCalls, []);
 });
@@ -977,7 +981,7 @@ test('confirm replay requires exact durable lineage and one-time consumption ret
     /lineage|pointer|descriptor/i,
   );
 
-  packet.contacts = [{ name: 'Alice', container_id: 'cid-alice' }];
+  packet.contacts = [{ name: 'Alice', address: fixtureAddress('alice') }];
   packet.invites = packet.invites.filter((invite) => invite.invite_id !== receipt.invite.invite_id);
   const reconciled = await f.service.reconcileRoom(ROOM_ID);
   const consumed = reconciled.invites.find((invite) => invite.invite_id === receipt.invite.invite_id);
@@ -999,7 +1003,7 @@ test('discarded pending lineage cannot admit or satisfy confirm after rotation/c
   const [discarded] = await f.service.recoverInvites(ROOM_ID);
   await f.service.recoverInvites(ROOM_ID); // rotates discarded to revoked/unconfirmed
 
-  packet.contacts = [{ name: 'Discarded contact', container_id: 'cid-discarded' }];
+  packet.contacts = [{ name: 'Discarded contact', address: fixtureAddress('discarded') }];
   let room = await f.service.reconcileRoom(ROOM_ID);
   const retired = room.invites.find((invite) => invite.invite_id === discarded.invite.invite_id);
   assert.equal(retired.state, 'revoked');
@@ -1027,7 +1031,7 @@ test('confirmed then revoked recovery lineage cannot admit future SDK contacts b
   await f.service.confirmRecoveredInvite(ROOM_ID, original.invite.invite_id, receipt.invite.invite_id);
   await f.service.revokeInvite(ROOM_ID, receipt.invite.invite_id);
 
-  packet.contacts = [{ name: 'Accepted before confirmed revoke', container_id: 'cid-confirmed' }];
+  packet.contacts = [{ name: 'Accepted before confirmed revoke', address: fixtureAddress('confirmed') }];
   const room = await f.service.reconcileRoom(ROOM_ID);
   assert.deepEqual(room.seats, []);
   const revoked = room.invites.find((invite) => invite.invite_id === receipt.invite.invite_id);
@@ -1048,9 +1052,9 @@ test('an older SDK retains single-live compatibility until invite provenance is 
     /does not expose authenticated invite provenance/i,
   );
   const packet = f.registry.get(ROOM_ID);
-  packet.contacts = [{ name: 'First contact', container_id: 'cid-first' }];
+  packet.contacts = [{ name: 'First contact', address: fixtureAddress('first') }];
   const room = await f.service.reconcileRoom(ROOM_ID);
-  assert.deepEqual(room.seats.map((seat) => [seat.identity, seat.role]), [['cid-first', 'first-role']]);
+  assert.deepEqual(room.seats.map((seat) => [seat.identity, seat.role]), [[fixtureAddress('first'), 'first-role']]);
   await f.service.revokeInvite(ROOM_ID, first.invite.invite_id);
   const second = await f.service.createInvite(ROOM_ID, { mode: 'public', role: 'second-role', min_accepts: 1 });
   assert.equal(second.invite.role, 'second-role');
@@ -1065,22 +1069,22 @@ test('concurrent invites admit each authenticated contact into its exact role in
   const reviewer = await f.service.createInvite(ROOM_ID, { mode: 'one_time', role: 'reviewer', min_accepts: 1 });
   packet.contacts = [
     {
-      name: 'Reviewer', container_id: 'cid-reviewer',
+      name: 'Reviewer', address: fixtureAddress('reviewer'),
       accepted_via_invite_id: reviewer.invite.invite_id,
     },
     {
-      name: 'Builder', container_id: 'cid-builder',
+      name: 'Builder', address: fixtureAddress('builder'),
       accepted_via_invite_id: builder.invite.invite_id,
     },
   ];
 
   const room = await f.service.reconcileRoom(ROOM_ID);
   assert.deepEqual(room.seats.map((seat) => [seat.identity, seat.role, seat.invite_id]), [
-    ['cid-reviewer', 'reviewer', reviewer.invite.invite_id],
-    ['cid-builder', 'builder', builder.invite.invite_id],
+    [fixtureAddress('reviewer'), 'reviewer', reviewer.invite.invite_id],
+    [fixtureAddress('builder'), 'builder', builder.invite.invite_id],
   ]);
-  assert.deepEqual(room.invites.find((invite) => invite.invite_id === builder.invite.invite_id).accepted_cids, ['cid-builder']);
-  assert.deepEqual(room.invites.find((invite) => invite.invite_id === reviewer.invite.invite_id).accepted_cids, ['cid-reviewer']);
+  assert.deepEqual(room.invites.find((invite) => invite.invite_id === builder.invite.invite_id).accepted_cids, [fixtureAddress('builder')]);
+  assert.deepEqual(room.invites.find((invite) => invite.invite_id === reviewer.invite.invite_id).accepted_cids, [fixtureAddress('reviewer')]);
   assert.equal(room.invites.find((invite) => invite.invite_id === reviewer.invite.invite_id).state, 'consumed');
 });
 
@@ -1093,13 +1097,13 @@ test('authenticated provenance fails closed for missing, unknown, revoked, and p
   const revoked = await f.service.createInvite(ROOM_ID, { mode: 'public', role: 'revoked-role', min_accepts: 1 });
   await f.service.revokeInvite(ROOM_ID, revoked.invite.invite_id);
   packet.contacts = [
-    { name: 'Legacy', container_id: 'cid-missing' },
-    { name: 'Unknown', container_id: 'cid-unknown', accepted_via_invite_id: 'unknown-invite' },
-    { name: 'Revoked', container_id: 'cid-revoked', accepted_via_invite_id: revoked.invite.invite_id },
-    { name: 'Valid', container_id: 'cid-valid', accepted_via_invite_id: live.invite.invite_id },
+    { name: 'Legacy', address: fixtureAddress('missing') },
+    { name: 'Unknown', address: fixtureAddress('unknown'), accepted_via_invite_id: 'unknown-invite' },
+    { name: 'Revoked', address: fixtureAddress('revoked'), accepted_via_invite_id: revoked.invite.invite_id },
+    { name: 'Valid', address: fixtureAddress('valid'), accepted_via_invite_id: live.invite.invite_id },
   ];
   const room = await f.service.reconcileRoom(ROOM_ID);
-  assert.deepEqual(room.seats.map((seat) => seat.identity), ['cid-valid']);
+  assert.deepEqual(room.seats.map((seat) => seat.identity), [fixtureAddress('valid')]);
 });
 
 test('ambiguous recovery save revokes/records the pending replacement and retry converges', async () => {
@@ -1134,7 +1138,7 @@ test('receipt-pending IDs never admit seats and survive startup reconciliation a
   packet.invites = [];
   const [receipt] = await f.service.recoverInvites(ROOM_ID);
   const revokeCount = packet.revokeCalls.length;
-  packet.contacts = [{ name: 'Pending Alice', container_id: 'cid-pending' }];
+  packet.contacts = [{ name: 'Pending Alice', address: fixtureAddress('pending') }];
 
   const reconciled = await f.service.reconcileRoom(ROOM_ID);
   assert.deepEqual(reconciled.seats, []);
@@ -1158,17 +1162,17 @@ test('legacy single-live admission deduplicates contacts while preserving its co
   const { invite } = await f.service.createInvite(ROOM_ID, { mode: 'public', role: 'trusted-looking label', min_accepts: 2 });
   const packet = f.registry.get(ROOM_ID);
   packet.contacts = [
-    { name: 'core-invite-1', container_id: 'cid-no-origin' },
-    { name: 'Admin', container_id: 'cid-wrong-via' },
-    { name: 'Same Role', container_id: 'cid-wrong-invite' },
-    { name: 'Alice', container_id: 'cid-alice' },
-    { name: 'Alice duplicate', container_id: 'cid-alice' },
+    { name: 'core-invite-1', address: fixtureAddress('no-origin') },
+    { name: 'Admin', address: fixtureAddress('wrong-via') },
+    { name: 'Same Role', address: fixtureAddress('wrong-invite') },
+    { name: 'Alice', address: fixtureAddress('alice') },
+    { name: 'Alice duplicate', address: fixtureAddress('alice') },
   ];
   const room = await f.service.reconcileRoom(ROOM_ID);
   assert.equal(room.seats.length, 4);
   assert(room.seats.every((seat) => seat.role === 'trusted-looking label' && seat.invite_id === invite.invite_id));
   assert.deepEqual(room.invites[0].accepted_cids.sort(), [
-    'cid-no-origin', 'cid-wrong-via', 'cid-wrong-invite', 'cid-alice',
+    fixtureAddress('no-origin'), fixtureAddress('wrong-via'), fixtureAddress('wrong-invite'), fixtureAddress('alice'),
   ].sort());
   assert.equal(room.state, 'active');
 });
@@ -1178,7 +1182,7 @@ test('live contact acceptance admits and activates before immediate intake witho
   await create(f);
   const { invite } = await f.service.createInvite(ROOM_ID, { mode: 'public', role: 'reviewer', min_accepts: 1 });
   const packet = f.registry.get(ROOM_ID);
-  packet.contacts = [{ name: 'Alice', container_id: 'cid-alice' }];
+  packet.contacts = [{ name: 'Alice', address: fixtureAddress('alice') }];
 
   await Promise.all([
     f.service.notifyRoom(ROOM_ID, 'contact_accepted'),
@@ -1188,8 +1192,8 @@ test('live contact acceptance admits and activates before immediate intake witho
 
   const room = await f.service.showRoom(ROOM_ID);
   assert.equal(room.state, 'active');
-  assert.deepEqual(room.seats.map((seat) => [seat.identity, seat.role]), [['cid-alice', 'reviewer']]);
-  assert.deepEqual(room.invites[0].accepted_cids, ['cid-alice']);
+  assert.deepEqual(room.seats.map((seat) => [seat.identity, seat.role]), [[fixtureAddress('alice'), 'reviewer']]);
+  assert.deepEqual(room.invites[0].accepted_cids, [fixtureAddress('alice')]);
   const records = await f.service.history(ROOM_ID);
   assert.equal(records.filter((record) => record.kind === 'message' && record.category === 'briefing').length, 1);
   assert.equal(records.filter((record) => record.kind === 'relay_intent').length, 1);
@@ -1201,10 +1205,10 @@ test('activation requires every non-revoked requirement and at least one unique 
   await create(f);
   const required = await f.service.createInvite(ROOM_ID, { mode: 'public', role: 'builder', min_accepts: 2 });
   const packet = f.registry.get(ROOM_ID);
-  packet.contacts = [{ name: 'Alice', container_id: 'cid-alice' }];
+  packet.contacts = [{ name: 'Alice', address: fixtureAddress('alice') }];
   assert.equal((await f.service.reconcileRoom(ROOM_ID)).state, 'provisioning');
 
-  packet.contacts.push({ name: 'Bob', container_id: 'cid-bob' });
+  packet.contacts.push({ name: 'Bob', address: fixtureAddress('bob') });
   const active = await f.service.reconcileRoom(ROOM_ID);
   assert.equal(active.state, 'active');
   assert(active.activated_at);
@@ -1212,7 +1216,7 @@ test('activation requires every non-revoked requirement and at least one unique 
   assert.equal(briefing.length, 1);
   assert.equal(briefing[0].category, 'briefing');
   assert.equal(briefing[0].text, 'Read the mission.');
-  assert.deepEqual(briefing[0].recipient_identities, ['cid-alice', 'cid-bob']);
+  assert.deepEqual(briefing[0].recipient_identities, [fixtureAddress('alice'), fixtureAddress('bob')]);
 });
 
 test('a seat admitted after activation gets a new durable briefing and duplicate CID gets none', async () => {
@@ -1220,19 +1224,19 @@ test('a seat admitted after activation gets a new durable briefing and duplicate
   await create(f);
   const { invite } = await f.service.createInvite(ROOM_ID, { mode: 'public', role: 'builder', min_accepts: 1 });
   const packet = f.registry.get(ROOM_ID);
-  packet.contacts = [{ name: 'Alice', container_id: 'cid-alice' }];
+  packet.contacts = [{ name: 'Alice', address: fixtureAddress('alice') }];
   await f.service.reconcileRoom(ROOM_ID);
 
-  packet.contacts.push({ name: 'Alice again', container_id: 'cid-alice' }, { name: 'Bob', container_id: 'cid-bob' });
+  packet.contacts.push({ name: 'Alice again', address: fixtureAddress('alice') }, { name: 'Bob', address: fixtureAddress('bob') });
   const afterLateJoin = await f.service.reconcileRoom(ROOM_ID);
   await f.service.reconcileRoom(ROOM_ID);
-  assert.deepEqual(afterLateJoin.seats.map((seat) => seat.identity), ['cid-alice', 'cid-bob']);
+  assert.deepEqual(afterLateJoin.seats.map((seat) => seat.identity), [fixtureAddress('alice'), fixtureAddress('bob')]);
   const records = await f.store.read(ROOM_ID);
   const briefings = records.filter((record) => record.kind === 'message');
   assert.equal(briefings.length, 2);
   const lateIntents = records.filter((record) => record.kind === 'relay_intent' && record.message_id === briefings[1].message_id);
-  assert.deepEqual(lateIntents.map((record) => record.recipient_identity), ['cid-bob']);
-  assert.deepEqual(briefings[1].recipient_identities, ['cid-bob']);
+  assert.deepEqual(lateIntents.map((record) => record.recipient_identity), [fixtureAddress('bob')]);
+  assert.deepEqual(briefings[1].recipient_identities, [fixtureAddress('bob')]);
 });
 
 test('activation resumes after crashes between briefing, intents, and metadata without duplication', async () => {
@@ -1240,7 +1244,7 @@ test('activation resumes after crashes between briefing, intents, and metadata w
   await create(f);
   const { invite } = await f.service.createInvite(ROOM_ID, { mode: 'public', role: 'builder', min_accepts: 1 });
   const packet = f.registry.get(ROOM_ID);
-  packet.contacts = [{ name: 'Alice', container_id: 'cid-alice' }];
+  packet.contacts = [{ name: 'Alice', address: fixtureAddress('alice') }];
 
   let failIntent = true;
   f.store.beforeAppend = (draft) => {
@@ -1275,7 +1279,7 @@ test('a seat appearing after activation briefing fsync gets a distinct exact-sna
   await create(f);
   const { invite } = await f.service.createInvite(ROOM_ID, { mode: 'public', role: 'builder', min_accepts: 1 });
   const packet = f.registry.get(ROOM_ID);
-  packet.contacts = [{ name: 'Alice', container_id: 'cid-alice' }];
+  packet.contacts = [{ name: 'Alice', address: fixtureAddress('alice') }];
   let fail = true;
   f.store.beforeAppend = (draft) => {
     if (fail && draft.kind === 'relay_intent') {
@@ -1285,14 +1289,14 @@ test('a seat appearing after activation briefing fsync gets a distinct exact-sna
   };
   await assert.rejects(f.service.reconcileRoom(ROOM_ID), /exact briefing snapshot/);
 
-  packet.contacts.push({ name: 'Bob', container_id: 'cid-bob' });
+  packet.contacts.push({ name: 'Bob', address: fixtureAddress('bob') });
   f.store.beforeAppend = undefined;
   assert.equal((await f.service.reconcileRoom(ROOM_ID)).state, 'active');
   const records = await f.store.read(ROOM_ID);
   const briefings = records.filter((record) => record.kind === 'message');
-  assert.deepEqual(briefings.map((message) => message.recipient_identities), [['cid-alice'], ['cid-bob']]);
+  assert.deepEqual(briefings.map((message) => message.recipient_identities), [[fixtureAddress('alice')], [fixtureAddress('bob')]]);
   assert.deepEqual(records.filter((record) => record.kind === 'relay_intent')
-    .map((intent) => intent.recipient_identity), ['cid-alice', 'cid-bob']);
+    .map((intent) => intent.recipient_identity), [fixtureAddress('alice'), fixtureAddress('bob')]);
 });
 
 test('concurrent reconciliation and a late-seat save retry produce one seat and one late briefing', async () => {
@@ -1300,14 +1304,14 @@ test('concurrent reconciliation and a late-seat save retry produce one seat and 
   await create(f);
   const { invite } = await f.service.createInvite(ROOM_ID, { mode: 'public', role: 'builder', min_accepts: 1 });
   const packet = f.registry.get(ROOM_ID);
-  packet.contacts = [{ name: 'Alice', container_id: 'cid-alice' }];
+  packet.contacts = [{ name: 'Alice', address: fixtureAddress('alice') }];
   await Promise.all([f.service.reconcileRoom(ROOM_ID), f.service.reconcileRoom(ROOM_ID)]);
   assert.equal((await f.service.participants(ROOM_ID)).length, 1);
 
-  packet.contacts.push({ name: 'Bob', container_id: 'cid-bob' });
+  packet.contacts.push({ name: 'Bob', address: fixtureAddress('bob') });
   let failLateSeatSave = true;
   f.store.beforeSave = (room) => {
-    if (failLateSeatSave && room.seats.some((seat) => seat.identity === 'cid-bob')) {
+    if (failLateSeatSave && room.seats.some((seat) => seat.identity === fixtureAddress('bob'))) {
       failLateSeatSave = false;
       throw new Error('crash after late briefing intent');
     }
@@ -1316,10 +1320,10 @@ test('concurrent reconciliation and a late-seat save retry produce one seat and 
   f.store.beforeSave = undefined;
   await Promise.all([f.service.reconcileRoom(ROOM_ID), f.service.reconcileRoom(ROOM_ID)]);
   const room = await f.service.showRoom(ROOM_ID);
-  assert.deepEqual(room.seats.map((seat) => seat.identity), ['cid-alice', 'cid-bob']);
+  assert.deepEqual(room.seats.map((seat) => seat.identity), [fixtureAddress('alice'), fixtureAddress('bob')]);
   const records = await f.store.read(ROOM_ID);
   assert.equal(records.filter((record) => record.kind === 'message').length, 2);
-  assert.equal(records.filter((record) => record.kind === 'relay_intent' && record.recipient_identity === 'cid-bob').length, 1);
+  assert.equal(records.filter((record) => record.kind === 'relay_intent' && record.recipient_identity === fixtureAddress('bob')).length, 1);
 });
 
 test('projections update settings and page numeric history without exposing invite blobs', async () => {
@@ -1349,7 +1353,7 @@ test('history returns byte-bounded short pages whose last sequence is a usable c
     records.push({
       version: 1, room_id: ROOM_ID, seq: index, record_id: `${ROOM_ID}:${index}`, at: TIMES[0],
       kind: 'file', file_id: MESSAGE_IDS[index - 1],
-      author: { identity: 'cid-alice', display_name: 'Alice', role: 'builder' },
+      author: { identity: fixtureAddress('alice'), display_name: 'Alice', role: 'builder' },
       filename: `maximum-${index}.bin`, mime: 'application/octet-stream', size: bytes.length,
       sha256: 'a'.repeat(64), data_base64: base64, recipient_identities: [], source_file_id: index,
     });
@@ -1382,7 +1386,7 @@ function evolutionFixture(options = {}) {
 
 async function admit(f, invite, cid, name, at = '2026-08-02T10:20:00.000Z') {
   const packet = f.registry.get(ROOM_ID);
-  packet.contacts.push({ name, container_id: cid });
+  packet.contacts.push({ name, address: cid });
   return f.service.reconcileRoom(ROOM_ID);
 }
 
@@ -1400,7 +1404,7 @@ test('activation delivers the common briefing and the seat role briefing exactly
   await f.service.createRoom({ goal: 'Ship', briefing: 'Common mission.' });
   await f.service.setRoleBriefing(ROOM_ID, { role: 'reviewer', text: 'Review the diffs.' });
   const { invite } = await f.service.createInvite(ROOM_ID, { mode: 'public', role: 'reviewer', min_accepts: 1 });
-  await admit(f, invite, 'cid-alice', 'Alice');
+  await admit(f, invite, fixtureAddress('alice'), 'Alice');
   await f.service.reconcileRoom(ROOM_ID);
 
   const records = await f.store.read(ROOM_ID);
@@ -1409,14 +1413,14 @@ test('activation delivers the common briefing and the seat role briefing exactly
   assert.equal(common.length, 1);
   assert.equal(common[0].briefing_version, 1);
   assert.equal(common[0].text, 'Common mission.');
-  assert.deepEqual(common[0].recipient_identities, ['cid-alice']);
+  assert.deepEqual(common[0].recipient_identities, [fixtureAddress('alice')]);
   assert.equal(roled.length, 1);
   assert.equal(roled[0].briefing_role, 'reviewer');
   assert.equal(roled[0].briefing_version, 1);
   assert.equal(roled[0].text, 'Review the diffs.');
-  assert.deepEqual(roled[0].recipient_identities, ['cid-alice']);
-  assert.deepEqual(intentsFor(records, common[0].message_id), ['cid-alice']);
-  assert.deepEqual(intentsFor(records, roled[0].message_id), ['cid-alice']);
+  assert.deepEqual(roled[0].recipient_identities, [fixtureAddress('alice')]);
+  assert.deepEqual(intentsFor(records, common[0].message_id), [fixtureAddress('alice')]);
+  assert.deepEqual(intentsFor(records, roled[0].message_id), [fixtureAddress('alice')]);
   // the room voice authors both
   assert.equal(common[0].author.role, 'room');
   assert.equal(roled[0].author.role, 'room');
@@ -1426,7 +1430,7 @@ test('a role without a briefing gets only the common briefing and no failure', a
   const f = evolutionFixture();
   await f.service.createRoom({ goal: 'Ship', briefing: 'Common mission.' });
   const { invite } = await f.service.createInvite(ROOM_ID, { mode: 'public', role: 'writer', min_accepts: 1 });
-  await admit(f, invite, 'cid-alice', 'Alice');
+  await admit(f, invite, fixtureAddress('alice'), 'Alice');
   const records = await f.store.read(ROOM_ID);
   assert.equal(briefingsOf(records, 'briefing').length, 1);
   assert.equal(briefingsOf(records, 'role_briefing').length, 0);
@@ -1437,13 +1441,13 @@ test('late seats receive both briefings at their current versions once', async (
   await f.service.createRoom({ goal: 'Ship', briefing: 'Common v1.' });
   await f.service.setRoleBriefing(ROOM_ID, { role: 'reviewer', text: 'Role v1.' });
   const { invite } = await f.service.createInvite(ROOM_ID, { mode: 'public', role: 'reviewer', min_accepts: 1 });
-  await admit(f, invite, 'cid-alice', 'Alice');
+  await admit(f, invite, fixtureAddress('alice'), 'Alice');
 
   // bump both briefings after activation
   await f.service.updateRoom(ROOM_ID, { briefing: 'Common v2.' });
   await f.service.setRoleBriefing(ROOM_ID, { role: 'reviewer', text: 'Role v2.' });
 
-  await admit(f, invite, 'cid-bob', 'Bob', '2026-08-02T10:30:00.000Z');
+  await admit(f, invite, fixtureAddress('bob'), 'Bob', '2026-08-02T10:30:00.000Z');
   await f.service.reconcileRoom(ROOM_ID);
 
   const records = await f.store.read(ROOM_ID);
@@ -1452,11 +1456,11 @@ test('late seats receive both briefings at their current versions once', async (
   // v1 to alice, v2 re-delivery to alice, v2 to late bob
   assert.deepEqual(
     common.map((message) => [message.briefing_version, message.recipient_identities]),
-    [[1, ['cid-alice']], [2, ['cid-alice']], [2, ['cid-bob']]],
+    [[1, [fixtureAddress('alice')]], [2, [fixtureAddress('alice')]], [2, [fixtureAddress('bob')]]],
   );
   assert.deepEqual(
     roled.map((message) => [message.briefing_version, message.recipient_identities]),
-    [[1, ['cid-alice']], [2, ['cid-alice']], [2, ['cid-bob']]],
+    [[1, [fixtureAddress('alice')]], [2, [fixtureAddress('alice')]], [2, [fixtureAddress('bob')]]],
   );
   assert.equal(common.at(-1).text, 'Common v2.');
   assert.equal(roled.at(-1).text, 'Role v2.');
@@ -1468,17 +1472,17 @@ test('briefing version bumps re-deliver exactly to the affected seats', async ()
   await f.service.setRoleBriefing(ROOM_ID, { role: 'reviewer', text: 'Reviewer v1.' });
   await f.service.setRoleBriefing(ROOM_ID, { role: 'writer', text: 'Writer v1.' });
   const { invite: reviewerInvite } = await f.service.createInvite(ROOM_ID, { mode: 'public', role: 'reviewer', min_accepts: 1 });
-  await admit(f, reviewerInvite, 'cid-alice', 'Alice');
+  await admit(f, reviewerInvite, fixtureAddress('alice'), 'Alice');
   await f.service.revokeInvite(ROOM_ID, reviewerInvite.invite_id);
   const { invite: writerInvite } = await f.service.createInvite(ROOM_ID, { mode: 'public', role: 'writer', min_accepts: 1 });
-  await admit(f, writerInvite, 'cid-bob', 'Bob', '2026-08-02T10:21:00.000Z');
+  await admit(f, writerInvite, fixtureAddress('bob'), 'Bob', '2026-08-02T10:21:00.000Z');
 
   // reviewer-only bump touches only alice
   await f.service.setRoleBriefing(ROOM_ID, { role: 'reviewer', text: 'Reviewer v2.' });
   let records = await f.store.read(ROOM_ID);
   const reviewerV2 = briefingsOf(records, 'role_briefing')
     .filter((message) => message.briefing_role === 'reviewer' && message.briefing_version === 2);
-  assert.deepEqual(reviewerV2.map((message) => message.recipient_identities), [['cid-alice']]);
+  assert.deepEqual(reviewerV2.map((message) => message.recipient_identities), [[fixtureAddress('alice')]]);
   assert.equal(briefingsOf(records, 'role_briefing')
     .filter((message) => message.briefing_role === 'writer').length, 1);
 
@@ -1487,7 +1491,7 @@ test('briefing version bumps re-deliver exactly to the affected seats', async ()
   records = await f.store.read(ROOM_ID);
   const commonV2 = briefingsOf(records, 'briefing').filter((message) => message.briefing_version === 2);
   assert.equal(commonV2.length, 1);
-  assert.deepEqual([...commonV2[0].recipient_identities].sort(), ['cid-alice', 'cid-bob']);
+  assert.deepEqual([...commonV2[0].recipient_identities].sort(), [fixtureAddress('alice'), fixtureAddress('bob')]);
 
   // setting identical text is a no-op, not a version bump
   const before = (await f.store.read(ROOM_ID)).length;
@@ -1533,7 +1537,7 @@ test('a crash between role-briefing append and its intent re-drives without dupl
     }
   };
   const packet = f.registry.get(ROOM_ID);
-  packet.contacts.push({ name: 'Alice', container_id: 'cid-alice' });
+  packet.contacts.push({ name: 'Alice', address: fixtureAddress('alice') });
   await assert.rejects(f.service.reconcileRoom(ROOM_ID), /crash after role briefing/);
 
   f.store.beforeAppend = undefined;
@@ -1542,10 +1546,10 @@ test('a crash between role-briefing append and its intent re-drives without dupl
   const records = await f.store.read(ROOM_ID);
   const roled = briefingsOf(records, 'role_briefing');
   assert.equal(roled.length, 1);
-  assert.deepEqual(intentsFor(records, roled[0].message_id), ['cid-alice']);
+  assert.deepEqual(intentsFor(records, roled[0].message_id), [fixtureAddress('alice')]);
   const common = briefingsOf(records, 'briefing');
   assert.equal(common.length, 1);
-  assert.deepEqual(intentsFor(records, common[0].message_id), ['cid-alice']);
+  assert.deepEqual(intentsFor(records, common[0].message_id), [fixtureAddress('alice')]);
 });
 
 // ---- Participant removal ---------------------------------------------------
@@ -1562,19 +1566,19 @@ test('removeParticipant directly severs the channel, bumps the epoch once, and a
   const f = evolutionFixture();
   await f.service.createRoom({ goal: 'Ship', briefing: 'Common.' });
   const { invite } = await f.service.createInvite(ROOM_ID, { mode: 'public', role: 'builder', min_accepts: 1 });
-  await admit(f, invite, 'cid-alice', 'Alice');
-  await admit(f, invite, 'cid-bob', 'Bob', '2026-08-02T10:21:00.000Z');
+  await admit(f, invite, fixtureAddress('alice'), 'Alice');
+  await admit(f, invite, fixtureAddress('bob'), 'Bob', '2026-08-02T10:21:00.000Z');
   const packet = f.registry.get(ROOM_ID);
   packet.removeContactCalls = packet.removeContactCalls ?? [];
   const epochBefore = (await f.service.showRoom(ROOM_ID)).membership_epoch;
 
-  const receipt = await f.service.removeParticipant(ROOM_ID, { participant: 'cid-alice' });
+  const receipt = await f.service.removeParticipant(ROOM_ID, { participant: fixtureAddress('alice') });
   assert.equal(receipt.status, 'queued');
   assert.equal(receipt.notified, true);
   assert.equal(receipt.key_material_retained, true);
 
   const room = await f.service.showRoom(ROOM_ID);
-  const seat = room.seats.find((candidate) => candidate.identity === 'cid-alice');
+  const seat = room.seats.find((candidate) => candidate.identity === fixtureAddress('alice'));
   assert.equal(seat.state, 'removed');
   assert.equal(typeof seat.removed_at, 'string');
   assert.equal(seat.removed_epoch, epochBefore + 1);
@@ -1587,7 +1591,7 @@ test('removeParticipant directly severs the channel, bumps the epoch once, and a
 
   // announcement goes to the remaining active seats only, epoch stamped
   assert.equal(notices.length, 1);
-  assert.deepEqual(notices[0].recipient_identities, ['cid-bob']);
+  assert.deepEqual(notices[0].recipient_identities, [fixtureAddress('bob')]);
   assert.deepEqual(notices[0].membership, { action: 'remove', alias: 'Alice', role: 'builder', epoch: epochBefore + 1 });
   assert.equal(notices[0].author.role, 'room');
 
@@ -1595,13 +1599,13 @@ test('removeParticipant directly severs the channel, bumps the epoch once, and a
   await f.service.postMessage(ROOM_ID, { text: 'After removal.' });
   const chat = (await f.store.read(ROOM_ID)).filter((record) =>
     record.kind === 'message' && record.category === 'chat').at(-1);
-  assert.deepEqual(chat.recipient_identities, ['cid-bob']);
+  assert.deepEqual(chat.recipient_identities, [fixtureAddress('bob')]);
 
   // Repeating a completed removal is a successful no-op.
-  const repeated = await f.service.removeParticipant(ROOM_ID, { participant: 'cid-alice' });
+  const repeated = await f.service.removeParticipant(ROOM_ID, { participant: fixtureAddress('alice') });
   assert.equal(repeated.status, 'already_absent');
   assert.equal(repeated.epoch, epochBefore + 1);
-  assert.deepEqual(packet.removeContactCalls, ['cid-alice']);
+  assert.deepEqual(packet.removeContactCalls, [fixtureAddress('alice')]);
   assert.equal((await f.service.showRoom(ROOM_ID)).membership_epoch, epochBefore + 1);
 });
 
@@ -1618,7 +1622,7 @@ test('runtime membership commands authorize by trusted CID, redact the roster, a
   const alice = roomBefore.seats.find((seat) => seat.identity === ALICE_CID);
   const bob = roomBefore.seats.find((seat) => seat.identity === BOB_CID);
   const aliceContext = Object.freeze({
-    sender_cid: ALICE_CID,
+    sender_cid: CALLER_PRINCIPAL_CID, sender_identity: 'alice',
     sender_name: 'Bob (spoofed)',
     request_wire_id: 'wire-remove-alice-1',
   });
@@ -1631,7 +1635,7 @@ test('runtime membership commands authorize by trusted CID, redact the roster, a
   }), /not an active room identity/);
   await assert.rejects(f.service.grantRuntimeCommand(ROOM_ID, {
     caller_cid: 'Alice', command: 'list-members',
-  }), /64-character hexadecimal CID/);
+  }), /must be an identity address/);
   assert.deepEqual(await f.service.grantRuntimeCommand(ROOM_ID, {
     caller_cid: ALICE_CID.toLowerCase(), command: 'list-members',
   }), [{ caller_cid: ALICE_CID, command: 'list-members' }]);
@@ -1654,7 +1658,7 @@ test('runtime membership commands authorize by trusted CID, redact the roster, a
     assert.equal(serialized.includes(secret), false, `list result leaked ${secret}`);
   }
   assert.deepEqual(await packet.runtimeCommands.listMembers({}, {
-    sender_cid: OUTSIDER_CID, sender_name: 'Alice', request_wire_id: 'wire-list-outsider',
+    sender_cid: CALLER_PRINCIPAL_CID, sender_identity: 'outsider', sender_name: 'Alice', request_wire_id: 'wire-list-outsider',
   }), { ok: false, error: 'unauthorized' });
 
   const baseRequest = {
@@ -1666,7 +1670,7 @@ test('runtime membership commands authorize by trusted CID, redact the roster, a
     ok: false, error: 'invalid_request',
   });
   assert.deepEqual(await packet.runtimeCommands.removeMember(baseRequest, {
-    sender_cid: OUTSIDER_CID, sender_name: 'Alice', request_wire_id: 'wire-remove-outsider',
+    sender_cid: CALLER_PRINCIPAL_CID, sender_identity: 'outsider', sender_name: 'Alice', request_wire_id: 'wire-remove-outsider',
   }), { ok: false, error: 'unauthorized' });
   assert.equal(membershipRecords(await f.store.read(ROOM_ID)).intents.length, 0);
   assert.deepEqual(await packet.runtimeCommands.removeMember(baseRequest, aliceContext), {
@@ -1768,7 +1772,7 @@ test('role command policy follows authenticated invite membership without trusti
   await admit(f, configured.invite, ALICE_CID, 'Ordinary-looking display name');
   const packet = f.registry.get(ROOM_ID);
   const context = {
-    sender_cid: ALICE_CID,
+    sender_cid: CALLER_PRINCIPAL_CID, sender_identity: 'alice',
     sender_name: 'forged display Owner',
     request_wire_id: 'wire-role-policy',
   };
@@ -1776,7 +1780,7 @@ test('role command policy follows authenticated invite membership without trusti
   assert.equal(listed.ok, true);
 
   assert.deepEqual(await packet.runtimeCommands.listMembers({}, {
-    sender_cid: OUTSIDER_CID, sender_name: 'Configurable owner role', request_wire_id: 'wire-forged-role',
+    sender_cid: CALLER_PRINCIPAL_CID, sender_identity: 'outsider', sender_name: 'Configurable owner role', request_wire_id: 'wire-forged-role',
   }), { ok: false, error: 'unauthorized' }, 'message metadata cannot forge stored membership');
 
   await f.service.grantRuntimeCommand(ROOM_ID, {
@@ -1808,7 +1812,7 @@ test('an unconfigured Owner-looking role and display label receive no command au
   });
   await admit(f, invite.invite, ALICE_CID, 'Owner');
   assert.deepEqual(await f.registry.get(ROOM_ID).runtimeCommands.listMembers({}, {
-    sender_cid: ALICE_CID, sender_name: 'Owner', request_wire_id: 'wire-unconfigured-owner-label',
+    sender_cid: CALLER_PRINCIPAL_CID, sender_identity: 'alice', sender_name: 'Owner', request_wire_id: 'wire-unconfigured-owner-label',
   }), { ok: false, error: 'unauthorized' });
 });
 
@@ -1819,16 +1823,16 @@ test('external admission inherits durable role commands only after the exact aut
     role: 'Fleet configured owner', commands: ['list-members', 'remove-member'],
   });
   const secret = packInvite(Buffer.from('fleet owner public invite'));
-  f.registry.get(ROOM_ID).addResult.container_id = ALICE_CID;
+  f.registry.get(ROOM_ID).addResult.address = ALICE_CID;
   const pending = await f.service.acceptExternalInvite(ROOM_ID, {
     role: 'Fleet configured owner', invite: secret, expected_cid: ALICE_CID,
   });
   const packet = f.registry.get(ROOM_ID);
-  const context = { sender_cid: ALICE_CID, sender_name: 'anything', request_wire_id: 'wire-pending' };
+  const context = { sender_cid: CALLER_PRINCIPAL_CID, sender_identity: 'alice', sender_name: 'anything', request_wire_id: 'wire-pending' };
   assert.deepEqual(await packet.runtimeCommands.listMembers({}, context), {
     ok: false, error: 'room_unavailable',
   });
-  packet.contacts = [{ name: 'Authenticated owner contact', container_id: ALICE_CID }];
+  packet.contacts = [{ name: 'Authenticated owner contact', address: ALICE_CID }];
   const active = await f.service.reconcileRoom(ROOM_ID);
   assert.equal(active.seats.find((seat) => seat.participant_id === pending.participant_id).state, 'active');
   assert.equal((await packet.runtimeCommands.listMembers({}, context)).ok, true);
@@ -1871,9 +1875,9 @@ test('quiet_membership and notify:false suppress the announcement without a remo
   const f = evolutionFixture();
   await f.service.createRoom({ goal: 'Ship', briefing: 'Common.', quiet_membership: true });
   const { invite } = await f.service.createInvite(ROOM_ID, { mode: 'public', role: 'builder', min_accepts: 1 });
-  await admit(f, invite, 'cid-alice', 'Alice');
-  await admit(f, invite, 'cid-bob', 'Bob', '2026-08-02T10:21:00.000Z');
-  await f.service.removeParticipant(ROOM_ID, { participant: 'cid-alice' });
+  await admit(f, invite, fixtureAddress('alice'), 'Alice');
+  await admit(f, invite, fixtureAddress('bob'), 'Bob', '2026-08-02T10:21:00.000Z');
+  await f.service.removeParticipant(ROOM_ID, { participant: fixtureAddress('alice') });
   let { intents, results, notices } = membershipRecords(await f.store.read(ROOM_ID));
   assert.equal(intents.length, 0);
   assert.equal(results.length, 0);
@@ -1882,9 +1886,9 @@ test('quiet_membership and notify:false suppress the announcement without a remo
   const g = evolutionFixture();
   await g.service.createRoom({ goal: 'Ship', briefing: 'Common.' });
   const { invite: inviteG } = await g.service.createInvite(ROOM_ID, { mode: 'public', role: 'builder', min_accepts: 1 });
-  await admit(g, inviteG, 'cid-alice', 'Alice');
-  await admit(g, inviteG, 'cid-bob', 'Bob', '2026-08-02T10:21:00.000Z');
-  await g.service.removeParticipant(ROOM_ID, { participant: 'cid-alice', notify: false });
+  await admit(g, inviteG, fixtureAddress('alice'), 'Alice');
+  await admit(g, inviteG, fixtureAddress('bob'), 'Bob', '2026-08-02T10:21:00.000Z');
+  await g.service.removeParticipant(ROOM_ID, { participant: fixtureAddress('alice'), notify: false });
   ({ intents, results, notices } = membershipRecords(await g.store.read(ROOM_ID)));
   assert.equal(intents.length, 0);
   assert.equal(results.length, 0);
@@ -1896,10 +1900,10 @@ test('anonymous participant removal and addition stay independent', async () => 
   await f.service.createRoom({ goal: 'Ship', briefing: 'Common.', anonymous: true });
   await f.service.setRoleBriefing(ROOM_ID, { role: 'Developer', text: 'Build.' });
   const { invite } = await f.service.createInvite(ROOM_ID, { mode: 'public', role: 'Developer', min_accepts: 1 });
-  await admit(f, invite, 'cid-alice', 'Alice');
-  await admit(f, invite, 'cid-bob', 'Bob', '2026-08-02T10:21:00.000Z');
+  await admit(f, invite, fixtureAddress('alice'), 'Alice');
+  await admit(f, invite, fixtureAddress('bob'), 'Bob', '2026-08-02T10:21:00.000Z');
   const before = await f.service.showRoom(ROOM_ID);
-  const aliceSeat = before.seats.find((seat) => seat.identity === 'cid-alice');
+  const aliceSeat = before.seats.find((seat) => seat.identity === fixtureAddress('alice'));
   assert.equal(aliceSeat.alias, 'Developer #1');
   await f.service.revokeInvite(ROOM_ID, invite.invite_id);
   await f.service.removeParticipant(ROOM_ID, { participant: aliceSeat.participant_id });
@@ -1910,9 +1914,9 @@ test('anonymous participant removal and addition stay independent', async () => 
   });
   assert.equal(added.invite.role, 'Developer');
   assert.equal(typeof added.blob, 'string');
-  await admit(f, added.invite, 'cid-carol', 'Carol', '2026-08-02T10:40:00.000Z');
+  await admit(f, added.invite, fixtureAddress('carol'), 'Carol', '2026-08-02T10:40:00.000Z');
   const after = await f.service.showRoom(ROOM_ID);
-  const carolSeat = after.seats.find((seat) => seat.identity === 'cid-carol');
+  const carolSeat = after.seats.find((seat) => seat.identity === fixtureAddress('carol'));
   assert.equal(carolSeat.alias, 'Developer #3', 'a separately added participant receives a new ordinal');
   assert.equal(Object.hasOwn(carolSeat, 'replaces_seat'), false);
   assert.notEqual(carolSeat.participant_id, aliceSeat.participant_id);
@@ -1921,10 +1925,10 @@ test('anonymous participant removal and addition stay independent', async () => 
   // the successor got the current common + role briefings, addressed only to it
   const records = await f.store.read(ROOM_ID);
   const carolBriefings = records.filter((record) => record.kind === 'message'
-    && record.recipient_identities.includes('cid-carol'));
+    && record.recipient_identities.includes(fixtureAddress('carol')));
   assert.deepEqual(carolBriefings.map((message) => message.category).sort(), ['briefing', 'role_briefing']);
   for (const briefing of carolBriefings) {
-    assert.deepEqual(briefing.recipient_identities, ['cid-carol']);
+    assert.deepEqual(briefing.recipient_identities, [fixtureAddress('carol')]);
   }
 });
 
@@ -1934,18 +1938,18 @@ test('a membership-notice failure cannot fail removal or block later messages', 
   const { invite } = await f.service.createInvite(ROOM_ID, {
     mode: 'public', role: 'builder', min_accepts: 1,
   });
-  await admit(f, invite, 'cid-alice', 'Alice');
-  await admit(f, invite, 'cid-bob', 'Bob', '2026-08-02T10:21:00.000Z');
+  await admit(f, invite, fixtureAddress('alice'), 'Alice');
+  await admit(f, invite, fixtureAddress('bob'), 'Bob', '2026-08-02T10:21:00.000Z');
   f.store.beforeAppend = (draft) => {
     if (draft.kind === 'message' && draft.category === 'membership') {
       throw new Error('membership notice unavailable');
     }
   };
 
-  const receipt = await f.service.removeParticipant(ROOM_ID, { participant: 'cid-alice' });
+  const receipt = await f.service.removeParticipant(ROOM_ID, { participant: fixtureAddress('alice') });
   assert.equal(receipt.status, 'queued');
   assert.equal((await f.service.showRoom(ROOM_ID)).seats.find((seat) =>
-    seat.identity === 'cid-alice').state, 'removed');
+    seat.identity === fixtureAddress('alice')).state, 'removed');
   assert.deepEqual(membershipRecords(await f.store.read(ROOM_ID)), {
     intents: [], results: [], notices: [],
   });
@@ -1954,7 +1958,7 @@ test('a membership-notice failure cannot fail removal or block later messages', 
   await f.service.postMessage(ROOM_ID, { text: 'Room remains usable.' });
   const chat = (await f.store.read(ROOM_ID)).find((record) =>
     record.kind === 'message' && record.text === 'Room remains usable.');
-  assert.deepEqual(chat.recipient_identities, ['cid-bob']);
+  assert.deepEqual(chat.recipient_identities, [fixtureAddress('bob')]);
 });
 
 test('legacy unresolved membership intents are inert during reconcile and messaging', async () => {
@@ -1963,7 +1967,7 @@ test('legacy unresolved membership intents are inert during reconcile and messag
   const { invite } = await f.service.createInvite(ROOM_ID, {
     mode: 'public', role: 'builder', min_accepts: 1,
   });
-  await admit(f, invite, 'cid-alice', 'Alice');
+  await admit(f, invite, fixtureAddress('alice'), 'Alice');
   const records = f.store.records.get(ROOM_ID);
   const seq = records.length + 1;
   records.push({
@@ -1975,7 +1979,7 @@ test('legacy unresolved membership intents are inert during reconcile and messag
     kind: 'membership_intent',
     action: 'remove',
     participant_id: '01jz6y7n8p9q0r1s2t3v4w5x75',
-    recipient_identity: 'cid-ghost',
+    recipient_identity: fixtureAddress('ghost'),
     role: 'builder',
     epoch: 999,
     notify: true,
@@ -1996,12 +2000,12 @@ test('a lost metadata save leaves no removal intent and a retry converges from c
   const f = evolutionFixture();
   await f.service.createRoom({ goal: 'Ship', briefing: 'Common.' });
   const { invite } = await f.service.createInvite(ROOM_ID, { mode: 'public', role: 'builder', min_accepts: 1 });
-  await admit(f, invite, 'cid-alice', 'Alice');
-  await admit(f, invite, 'cid-bob', 'Bob', '2026-08-02T10:21:00.000Z');
+  await admit(f, invite, fixtureAddress('alice'), 'Alice');
+  await admit(f, invite, fixtureAddress('bob'), 'Bob', '2026-08-02T10:21:00.000Z');
   const packet = f.registry.get(ROOM_ID);
   const originalRemove = packet.removeContact.bind(packet);
   packet.removeContact = async (contact) => {
-    if (!packet.contacts.some((candidate) => candidate.container_id === contact)) {
+    if (!packet.contacts.some((candidate) => candidate.address === contact)) {
       packet.removeContactCalls = [...(packet.removeContactCalls ?? []), contact];
       throw new ContactAlreadyAbsentError(contact, new Error('exact SDK contact miss'));
     }
@@ -2018,27 +2022,27 @@ test('a lost metadata save leaves no removal intent and a retry converges from c
     }
   };
   await assert.rejects(
-    f.service.removeParticipant(ROOM_ID, { participant: 'cid-alice' }),
+    f.service.removeParticipant(ROOM_ID, { participant: fixtureAddress('alice') }),
     /lost metadata save after contact removal/,
   );
   f.store.beforeSave = undefined;
-  assert.equal((await f.service.showRoom(ROOM_ID)).seats.find((seat) => seat.identity === 'cid-alice').state, 'active');
-  assert.equal(packet.contacts.some((contact) => contact.container_id === 'cid-alice'), false);
+  assert.equal((await f.service.showRoom(ROOM_ID)).seats.find((seat) => seat.identity === fixtureAddress('alice')).state, 'active');
+  assert.equal(packet.contacts.some((contact) => contact.address === fixtureAddress('alice')), false);
   assert.deepEqual(membershipRecords(await f.store.read(ROOM_ID)), {
     intents: [], results: [], notices: [],
   });
 
   // Reconciliation now repairs the lost save from authoritative absence.
   await f.service.reconcileRoom(ROOM_ID);
-  assert.equal((await f.service.showRoom(ROOM_ID)).seats.find((seat) => seat.identity === 'cid-alice').state, 'removed');
+  assert.equal((await f.service.showRoom(ROOM_ID)).seats.find((seat) => seat.identity === fixtureAddress('alice')).state, 'removed');
 
   // The same explicit remove observes the absent contact and finishes locally.
-  const receipt = await f.service.removeParticipant(ROOM_ID, { participant: 'cid-alice' });
+  const receipt = await f.service.removeParticipant(ROOM_ID, { participant: fixtureAddress('alice') });
   assert.equal(receipt.status, 'already_absent');
   const room = await f.service.showRoom(ROOM_ID);
-  assert.equal(room.seats.find((seat) => seat.identity === 'cid-alice').state, 'removed');
+  assert.equal(room.seats.find((seat) => seat.identity === fixtureAddress('alice')).state, 'removed');
   assert.equal(room.membership_epoch, epochBefore + 1);
-  assert.deepEqual(packet.removeContactCalls, ['cid-alice']);
+  assert.deepEqual(packet.removeContactCalls, [fixtureAddress('alice')]);
   const settled = membershipRecords(await f.store.read(ROOM_ID));
   assert.equal(settled.intents.length, 0);
   assert.equal(settled.results.length, 0);
@@ -2050,39 +2054,39 @@ test('direct removal accepts only an exact-target SDK contact miss as completion
   const { invite } = await f.service.createInvite(ROOM_ID, {
     mode: 'public', role: 'builder', min_accepts: 1,
   });
-  await admit(f, invite, 'cid-alice', 'Alice');
-  await admit(f, invite, 'cid-bob', 'Bob', '2026-08-02T10:21:00.000Z');
+  await admit(f, invite, fixtureAddress('alice'), 'Alice');
+  await admit(f, invite, fixtureAddress('bob'), 'Bob', '2026-08-02T10:21:00.000Z');
   const packet = f.registry.get(ROOM_ID);
   packet.removeContact = async (contact) => {
     packet.removeContactCalls = [...(packet.removeContactCalls ?? []), contact];
     throw new ContactAlreadyAbsentError(contact, new Error('exact SDK contact miss'));
   };
-  const receipt = await f.service.removeParticipant(ROOM_ID, { participant: 'cid-alice' });
+  const receipt = await f.service.removeParticipant(ROOM_ID, { participant: fixtureAddress('alice') });
   assert.deepEqual({ status: receipt.status, notified: receipt.notified }, {
     status: 'already_absent', notified: false,
   });
   assert.equal((await f.service.showRoom(ROOM_ID)).seats.find((seat) =>
-    seat.identity === 'cid-alice').state, 'removed');
+    seat.identity === fixtureAddress('alice')).state, 'removed');
   assert.deepEqual(membershipRecords(await f.store.read(ROOM_ID)).intents, []);
   assert.deepEqual(membershipRecords(await f.store.read(ROOM_ID)).results, []);
-  assert.deepEqual(packet.removeContactCalls, ['cid-alice']);
+  assert.deepEqual(packet.removeContactCalls, [fixtureAddress('alice')]);
 
   const unrelated = evolutionFixture();
   await unrelated.service.createRoom({ goal: 'Ship', briefing: 'Common.' });
   const { invite: unrelatedInvite } = await unrelated.service.createInvite(ROOM_ID, {
     mode: 'public', role: 'builder', min_accepts: 1,
   });
-  await admit(unrelated, unrelatedInvite, 'cid-alice', 'Alice');
+  await admit(unrelated, unrelatedInvite, fixtureAddress('alice'), 'Alice');
   const unrelatedPacket = unrelated.registry.get(ROOM_ID);
   unrelatedPacket.removeContact = async () => {
-    throw new ContactAlreadyAbsentError('cid-someone-else', new Error('different SDK contact miss'));
+    throw new ContactAlreadyAbsentError(fixtureAddress('someone-else'), new Error('different SDK contact miss'));
   };
   await assert.rejects(
-    unrelated.service.removeParticipant(ROOM_ID, { participant: 'cid-alice' }),
-    /cid-someone-else/,
+    unrelated.service.removeParticipant(ROOM_ID, { participant: fixtureAddress('alice') }),
+    /someone-else@/,
   );
   assert.equal((await unrelated.service.showRoom(ROOM_ID)).seats.find((seat) =>
-    seat.identity === 'cid-alice').state, 'active');
+    seat.identity === fixtureAddress('alice')).state, 'active');
   assert.deepEqual(membershipRecords(await unrelated.store.read(ROOM_ID)).intents, []);
   assert.deepEqual(membershipRecords(await unrelated.store.read(ROOM_ID)).results, []);
 });
@@ -2091,15 +2095,15 @@ test('a removed cid re-admits only through an invite minted after its removal', 
   const f = evolutionFixture();
   await f.service.createRoom({ goal: 'Ship', briefing: 'Common.' });
   const { invite: original } = await f.service.createInvite(ROOM_ID, { mode: 'public', role: 'builder', min_accepts: 1 });
-  await admit(f, original, 'cid-alice', 'Alice');
-  await admit(f, original, 'cid-bob', 'Bob', '2026-08-02T10:21:00.000Z');
-  await f.service.removeParticipant(ROOM_ID, { participant: 'cid-alice' });
+  await admit(f, original, fixtureAddress('alice'), 'Alice');
+  await admit(f, original, fixtureAddress('bob'), 'Bob', '2026-08-02T10:21:00.000Z');
+  await f.service.removeParticipant(ROOM_ID, { participant: fixtureAddress('alice') });
 
   // the pre-removal public invite cannot silently re-admit the removed cid
   const packet = f.registry.get(ROOM_ID);
-  packet.contacts.push({ name: 'Alice returns', container_id: 'cid-alice' });
+  packet.contacts.push({ name: 'Alice returns', address: fixtureAddress('alice') });
   await f.service.reconcileRoom(ROOM_ID);
-  let seats = (await f.service.showRoom(ROOM_ID)).seats.filter((seat) => seat.identity === 'cid-alice');
+  let seats = (await f.service.showRoom(ROOM_ID)).seats.filter((seat) => seat.identity === fixtureAddress('alice'));
   assert.equal(seats.length, 1);
   assert.equal(seats[0].state, 'removed');
 
@@ -2107,7 +2111,7 @@ test('a removed cid re-admits only through an invite minted after its removal', 
   await f.service.revokeInvite(ROOM_ID, original.invite_id);
   const { invite: fresh } = await f.service.createInvite(ROOM_ID, { mode: 'public', role: 'builder', min_accepts: 1 });
   await f.service.reconcileRoom(ROOM_ID);
-  seats = (await f.service.showRoom(ROOM_ID)).seats.filter((seat) => seat.identity === 'cid-alice');
+  seats = (await f.service.showRoom(ROOM_ID)).seats.filter((seat) => seat.identity === fixtureAddress('alice'));
   assert.equal(seats.length, 2);
   assert.deepEqual(seats.map((seat) => seat.state).sort(), ['active', 'removed']);
   assert.notEqual(seats[0].participant_id, seats[1].participant_id);
@@ -2117,19 +2121,19 @@ test('an operator may explicitly re-admit a removed CID by accepting that peer e
   const f = evolutionFixture();
   await f.service.createRoom({ goal: 'Ship', briefing: 'Common.' });
   const { invite } = await f.service.createInvite(ROOM_ID, { mode: 'public', role: 'builder', min_accepts: 1 });
-  const cid = 'AB'.repeat(32);
+  const cid = fixtureAddress('external', 'AB'.repeat(32));
   await admit(f, invite, cid, 'Alice');
   const removed = (await f.service.showRoom(ROOM_ID)).seats[0];
   await f.service.removeParticipant(ROOM_ID, { participant: removed.participant_id });
 
   const packet = f.registry.get(ROOM_ID);
   packet.addResult = {
-    invite_id: 'external-readmission', container_id: cid, inviter_name: 'Alice returns', pending_name: '',
+    invite_id: 'external-readmission', address: cid, inviter_name: 'Alice returns', pending_name: '',
   };
   const pending = await f.service.acceptExternalInvite(ROOM_ID, {
     role: 'reviewer', invite: packInvite(Buffer.from('fresh operator-approved peer invite')),
   });
-  packet.contacts = [{ name: 'Alice returns', container_id: cid }];
+  packet.contacts = [{ name: 'Alice returns', address: cid }];
 
   const room = await f.service.reconcileRoom(ROOM_ID);
   const seats = room.seats.filter((seat) => seat.identity === cid);
@@ -2145,7 +2149,7 @@ test('an operator may explicitly re-admit a removed CID by accepting that peer e
 async function seatedRoom(f) {
   await f.service.createRoom({ goal: 'Ship', briefing: 'Common.' });
   const { invite } = await f.service.createInvite(ROOM_ID, { mode: 'public', role: 'builder', min_accepts: 1 });
-  await admit(f, invite, 'cid-alice', 'Alice');
+  await admit(f, invite, fixtureAddress('alice'), 'Alice');
   return invite;
 }
 
@@ -2164,13 +2168,13 @@ test('a registered REST role authors under the room CID with the role as its dis
   assert.equal(appended.category, 'chat');
   assert.equal(appended.text, 'Reviewed the diff.');
   assert.deepEqual(appended.author, {
-    identity: `cid-room-${ROOM_ID}`, display_name: 'Reviewer', role: 'Reviewer',
+    identity: fixtureAddress(registered.identity_name, '1'.repeat(64)), display_name: 'Reviewer', role: 'Reviewer',
   });
   assert.equal(appended.author_alias, undefined);
-  assert.deepEqual(appended.recipient_identities, ['cid-alice']);
+  assert.deepEqual(appended.recipient_identities, [fixtureAddress('alice')]);
   assert(typeof appended.seq === 'number' && appended.seq > 0);
   assert.equal(typeof appended.record_id, 'string');
-  assert.deepEqual(intentsFor(await f.store.read(ROOM_ID), appended.message_id), ['cid-alice']);
+  assert.deepEqual(intentsFor(await f.store.read(ROOM_ID), appended.message_id), [fixtureAddress('alice')]);
 
   // room.show lists the registry, so no dedicated list method is needed.
   assert.deepEqual((await f.service.showRoom(ROOM_ID)).rest_roles, ['Reviewer']);
@@ -2193,9 +2197,9 @@ test('an unregistered REST role is refused by name and appends nothing', async (
 
   // strict params: no caller-supplied authorship field of any spelling
   for (const forged of [
-    { role: 'Reviewer', text: 'x', identity: 'cid-forged' },
+    { role: 'Reviewer', text: 'x', identity: fixtureAddress('forged') },
     { role: 'Reviewer', text: 'x', display_name: 'Alice' },
-    { role: 'Reviewer', text: 'x', author: { identity: 'cid-forged' } },
+    { role: 'Reviewer', text: 'x', author: { identity: fixtureAddress('forged') } },
   ]) {
     await assert.rejects(f.service.postAsRole(ROOM_ID, forged), /unrecognized|invalid/i);
   }
@@ -2232,8 +2236,8 @@ test('a role held by an active seat may also be REST-addressable, and the two au
   const f = evolutionFixture();
   await f.service.createRoom({ goal: 'Ship', briefing: 'Common.' });
   const { invite } = await f.service.createInvite(ROOM_ID, { mode: 'public', role: 'builder', min_accepts: 1 });
-  await admit(f, invite, 'cid-alice', 'Alice');
-  await admit(f, invite, 'cid-bob', 'Bob', '2026-08-02T10:21:00.000Z');
+  await admit(f, invite, fixtureAddress('alice'), 'Alice');
+  await admit(f, invite, fixtureAddress('bob'), 'Bob', '2026-08-02T10:21:00.000Z');
 
   // registration does not consult seats: a role is a label, not a channel
   await f.service.addRestRole(ROOM_ID, { role: 'builder' });
@@ -2248,7 +2252,7 @@ test('a role held by an active seat may also be REST-addressable, and the two au
   assert.equal(roleAuthored.author.identity, roomAuthored.author.identity);
   assert.notEqual(roleAuthored.author.display_name, roomAuthored.author.display_name);
   // both reach every active seat, exactly as postMessage does
-  assert.deepEqual([...roleAuthored.recipient_identities].sort(), ['cid-alice', 'cid-bob']);
+  assert.deepEqual([...roleAuthored.recipient_identities].sort(), [fixtureAddress('alice'), fixtureAddress('bob')]);
 });
 
 test('removing a REST role leaves its posted messages byte-identical and refuses later posts', async () => {
@@ -2274,8 +2278,8 @@ test('room.say is refused unless the room is active, and accepts a room with no 
   await assert.rejects(f.service.postAsRole(ROOM_ID, { role: 'Reviewer', text: 'Too early.' }), /not active/i);
 
   const { invite } = await f.service.createInvite(ROOM_ID, { mode: 'public', role: 'builder', min_accepts: 1 });
-  await admit(f, invite, 'cid-alice', 'Alice');
-  await f.service.removeParticipant(ROOM_ID, { participant: 'cid-alice' });
+  await admit(f, invite, fixtureAddress('alice'), 'Alice');
+  await f.service.removeParticipant(ROOM_ID, { participant: fixtureAddress('alice') });
 
   // An active room between participants accepts and archives, but relays to nobody.
   const orphan = await f.service.postAsRole(ROOM_ID, { role: 'Reviewer', text: 'Nobody hears this.' });
@@ -2298,7 +2302,7 @@ async function sharedCommandFixture(options = {}) {
   return f;
 }
 
-const sharedContext = Object.freeze({ sender_cid: ALICE_CID, sender_name: 'Untrusted label', request_wire_id: 'request' });
+const sharedContext = Object.freeze({ sender_cid: CALLER_PRINCIPAL_CID, sender_identity: 'alice', sender_name: 'Untrusted label', request_wire_id: 'request' });
 
 function threadRoots(records) {
   return records.filter((record) => record.kind === 'message' && record.thread_root !== undefined);
@@ -2571,7 +2575,7 @@ test('every shared command refuses ungranted, spoofed, cross-room and removed ca
     assert.deepEqual(await call(name, {}, sharedContext), { ok: false, error: 'unauthorized' }, name);
     await f.service.grantRuntimeCommand(ROOM_ID, { caller_cid: ALICE_CID, command: name });
     assert.deepEqual(await call(name, { room_id: ROOM_ID }, sharedContext), { ok: false, error: 'invalid_request' }, name);
-    assert.deepEqual(await call(name, {}, { ...sharedContext, sender_cid: OUTSIDER_CID }), { ok: false, error: 'unauthorized' }, name);
+    assert.deepEqual(await call(name, {}, { ...sharedContext, sender_cid: CALLER_PRINCIPAL_CID, sender_identity: 'outsider' }), { ok: false, error: 'unauthorized' }, name);
   }
   await f.service.removeParticipant(ROOM_ID, { participant: ALICE_CID });
   for (const name of SHARED_ROOM_COMMANDS) {
@@ -2806,16 +2810,16 @@ test('ours room.accept preserves private-route validation and does not echo invi
   const packet = f.registry.get(ROOM_ID);
   const call = packet.runtimeCommands.sharedCommand;
   const secret = packInvite(Buffer.from('isolated external invite payload'));
-  const input = { role: 'reviewer', invite: secret, expected_cid: packet.addResult.container_id };
+  const input = { role: 'reviewer', invite: secret, expected_cid: packet.addResult.address };
   assert.deepEqual(await call('room.accept', input, sharedContext), { ok: false, error: 'unauthorized' });
   assert.equal(packet.addCalls.length, 0);
   await f.service.grantRuntimeCommand(ROOM_ID, { caller_cid: ALICE_CID, command: 'room.accept' });
-  assert.deepEqual(await call('room.accept', { ...input, expected_cid: 'CD'.repeat(32) }, sharedContext), { ok: false, error: 'invalid_state' });
+  assert.deepEqual(await call('room.accept', { ...input, expected_cid: fixtureAddress('external', 'CD'.repeat(32)) }, sharedContext), { ok: false, error: 'invalid_state' });
   assert.equal((await f.store.load(ROOM_ID)).seats.length, 2, 'mismatched CID produces no seat');
   const result = await call('room.accept', input, sharedContext);
   assert.equal(result.ok, true);
   assert.equal(result.result.state, 'pending');
-  assert.equal(result.result.identity, packet.addResult.container_id);
+  assert.equal(result.result.identity, packet.addResult.address);
   assert.equal(JSON.stringify(result).includes(secret), false);
   assert.equal(JSON.stringify(await f.store.load(ROOM_ID)).includes(secret), false);
 });
@@ -2884,7 +2888,7 @@ test('wildcard grant requests cannot bootstrap authority through participant dis
   await f.service.grantRuntimeCommand(ROOM_ID, { caller_cid: ALICE_CID, command: 'room.show' });
   const before = await f.service.showRoom(ROOM_ID);
   for (const command of ['*', 'room.*']) {
-    for (const context of [sharedContext, { ...sharedContext, sender_cid: OUTSIDER_CID, sender_name: 'Owner' }]) {
+    for (const context of [sharedContext, { ...sharedContext, sender_cid: CALLER_PRINCIPAL_CID, sender_identity: 'outsider', sender_name: 'Owner' }]) {
       assert.deepEqual(await call('room.command.grant', { caller_cid: ALICE_CID, command }, context), {
         ok: false, error: 'unauthorized',
       });
@@ -2910,11 +2914,11 @@ test('wildcard namespace grants delegate shared commands without granting unrela
   const participants = (await f.store.load(ROOM_ID)).seats.map(s => s.participant_id);
   const thread = { topic: 'Wildcard', participant_ids: participants, idempotency_key: 'wildcard' };
   assert.deepEqual(await commands.startThread(thread, sharedContext), { ok: false, error: 'unauthorized' });
-  assert.deepEqual(await commands.sharedCommand('room.show', {}, { ...sharedContext, sender_cid: OUTSIDER_CID }), { ok: false, error: 'unauthorized' });
+  assert.deepEqual(await commands.sharedCommand('room.show', {}, { ...sharedContext, sender_cid: CALLER_PRINCIPAL_CID, sender_identity: 'outsider' }), { ok: false, error: 'unauthorized' });
   assert.deepEqual(await commands.sharedCommand('room.show', { room_id: ROOM_ID }, sharedContext), { ok: false, error: 'invalid_request' });
   assert.deepEqual(await commands.sharedCommand('room.*', {}, sharedContext), { ok: false, error: 'invalid_request' });
   assert.equal((await commands.sharedCommand('room.command.grant', { caller_cid: BOB_CID, command: '*' }, sharedContext)).ok, true);
-  const bob = { ...sharedContext, sender_cid: BOB_CID };
+  const bob = { ...sharedContext, sender_cid: CALLER_PRINCIPAL_CID, sender_identity: 'bob' };
   assert.equal((await commands.listMembers({}, bob)).ok, true);
   assert.equal((await commands.startThread(thread, bob)).ok, true);
   await f.service.removeParticipant(ROOM_ID, { participant: BOB_CID });
@@ -2988,7 +2992,7 @@ test('wildcard CID and role grants survive disk restart and still enforce lifecy
   assert.equal((await commands.sharedCommand('room.show', {}, sharedContext)).ok, true);
   const consumer = commands.consumerCommands[0].handler;
   assert.deepEqual(await consumer({ id: 1 }, sharedContext), { ok: false, error: 'consumer_handler_unavailable' });
-  const bob = { ...sharedContext, sender_cid: BOB_CID };
+  const bob = { ...sharedContext, sender_cid: CALLER_PRINCIPAL_CID, sender_identity: 'bob' };
   assert.deepEqual(await consumer({ id: 1 }, bob), { ok: false, error: 'consumer_handler_unavailable' });
   await restored.removeParticipant(ROOM_ID, { participant: BOB_CID });
   assert.deepEqual(await consumer({ id: 1 }, bob), { ok: false, error: 'unauthorized' });
@@ -3008,7 +3012,7 @@ test('contact deletion reconciles active seats once across duplicate wakes and r
   const before = await f.service.showRoom(ROOM_ID);
   const packet = f.registry.get(ROOM_ID);
   // Refresh, not the stale cache or event, proves absence.
-  packet.refreshContacts = async () => { packet.contacts = packet.contacts.filter(c => c.container_id !== ALICE_CID); };
+  packet.refreshContacts = async () => { packet.contacts = packet.contacts.filter(c => c.address !== ALICE_CID); };
   await Promise.all([f.service.notifyRoom(ROOM_ID, 'contact_removed'), f.service.notifyRoom(ROOM_ID, 'contact_removed')]);
   const after = await f.service.showRoom(ROOM_ID);
   const alice = after.seats.find(s => s.identity === ALICE_CID);
@@ -3068,7 +3072,7 @@ test('failed contact refresh cannot evict members, and late deletion after readm
   const oldSeat = (await f.service.showRoom(ROOM_ID)).seats[0];
   packet.supportsInviteProvenance = true;
   const next = await f.service.createInvite(ROOM_ID, { mode: 'public', role: 'reviewer', min_accepts: 1 });
-  packet.contacts = [{ name: 'Renamed', container_id: ALICE_CID, accepted_via_invite_id: next.invite.invite_id }];
+  packet.contacts = [{ name: 'Renamed', address: ALICE_CID, accepted_via_invite_id: next.invite.invite_id }];
   await f.service.reconcileRoom(ROOM_ID);
   const readmitted = await f.service.showRoom(ROOM_ID);
   assert.equal(readmitted.seats.length, 2);
@@ -3096,18 +3100,18 @@ test('planned role counts hold Owner-only activation before member invites exist
   await f.service.createRoom({ goal: 'Whole team', briefing: 'Wait for everyone.', activation_requirements: requirements });
   const packet = f.registry.get(ROOM_ID);
   packet.supportsInviteProvenance = true;
-  await f.service.acceptExternalInvite(ROOM_ID, { role: 'Owner', invite: packInvite(Buffer.from('owner-public')), expected_cid: 'AB'.repeat(32) });
-  packet.contacts = [{ name: 'Owner', container_id: 'AB'.repeat(32) }];
+  await f.service.acceptExternalInvite(ROOM_ID, { role: 'Owner', invite: packInvite(Buffer.from('owner-public')), expected_cid: fixtureAddress('external', 'AB'.repeat(32)) });
+  packet.contacts = [{ name: 'Owner', address: fixtureAddress('external', 'AB'.repeat(32)) }];
   let room = await f.service.reconcileRoom(ROOM_ID);
   assert.equal(room.state, 'provisioning');
   assert.deepEqual((await f.store.load(ROOM_ID)).activation_requirements, requirements);
   assert.equal(f.store.records.get(ROOM_ID).filter(r => r.kind === 'message' && r.category === 'briefing').length, 0);
   const dev = await f.service.createInvite(ROOM_ID, { role: 'Developer', mode: 'public', min_accepts: 1 });
-  packet.contacts.push({ name: 'Dev1', container_id: ALICE_CID, accepted_via_invite_id: dev.invite.invite_id });
+  packet.contacts.push({ name: 'Dev1', address: ALICE_CID, accepted_via_invite_id: dev.invite.invite_id });
   room = await f.service.reconcileRoom(ROOM_ID);
   assert.equal(room.state, 'provisioning', 'satisfied issued invites do not replace sealed planned counts');
   const observer = await f.service.createInvite(ROOM_ID, { role: 'Observer', mode: 'public', min_accepts: 1 });
-  packet.contacts.push({ name: 'Observer', container_id: OUTSIDER_CID, accepted_via_invite_id: observer.invite.invite_id });
+  packet.contacts.push({ name: 'Observer', address: OUTSIDER_CID, accepted_via_invite_id: observer.invite.invite_id });
   room = await f.service.reconcileRoom(ROOM_ID);
   assert.equal(room.state, 'provisioning', 'unplanned role cannot fill missing planned seat');
   // Reconstruct the service from serialized durable state before the last seat arrives.
@@ -3123,7 +3127,7 @@ test('planned role counts hold Owner-only activation before member invites exist
   assert.deepEqual(room.activation_requirements, requirements);
   assert.deepEqual(room.seats, persisted.seats, 'reload preserves admitted participants');
   assert.equal(f.store.records.get(ROOM_ID).filter(r => r.kind === 'message' && r.category === 'briefing').length, 0);
-  packet.contacts.push({ name: 'Dev2', container_id: BOB_CID, accepted_via_invite_id: dev.invite.invite_id });
+  packet.contacts.push({ name: 'Dev2', address: BOB_CID, accepted_via_invite_id: dev.invite.invite_id });
   room = await f.service.reconcileRoom(ROOM_ID);
   assert.equal(room.state, 'active');
   const records = structuredClone(f.store.records.get(ROOM_ID));
@@ -3133,18 +3137,18 @@ test('planned role counts hold Owner-only activation before member invites exist
   assert.deepEqual(f.store.records.get(ROOM_ID), records, 'briefing activation is not repeated');
   const originalSeats = structuredClone(room.seats);
   const activatedAt = room.activated_at;
-  packet.contacts.push({ name: 'Dev3', container_id: 'D'.repeat(64), accepted_via_invite_id: dev.invite.invite_id });
+  packet.contacts.push({ name: 'Dev3', address: fixtureAddress('dev3'), accepted_via_invite_id: dev.invite.invite_id });
   const extended = await f.service.reconcileRoom(ROOM_ID);
   assert.equal(extended.state, 'active');
   assert.equal(extended.activated_at, activatedAt);
   assert.deepEqual(extended.activation_requirements, requirements);
-  assert.deepEqual(extended.seats.filter(seat => seat.identity !== 'D'.repeat(64)), originalSeats);
+  assert.deepEqual(extended.seats.filter(seat => seat.identity !== fixtureAddress('dev3')), originalSeats);
   assert.equal(extended.seats.length, originalSeats.length + 1);
   const extendedRecords = structuredClone(f.store.records.get(ROOM_ID));
   const addedRecords = extendedRecords.slice(records.length);
   assert.deepEqual(extendedRecords.slice(0, records.length), records, 'original briefing records remain unchanged');
-  assert.deepEqual(addedRecords.filter(r => r.kind === 'message' && r.category === 'briefing').map(r => r.recipient_identities), [['D'.repeat(64)]], 'additional briefing targets only the new seat');
-  assert.deepEqual(addedRecords.filter(r => r.kind === 'relay_intent').map(r => r.recipient_identity), ['D'.repeat(64)]);
+  assert.deepEqual(addedRecords.filter(r => r.kind === 'message' && r.category === 'briefing').map(r => r.recipient_identities), [[fixtureAddress('dev3')]], 'additional briefing targets only the new seat');
+  assert.deepEqual(addedRecords.filter(r => r.kind === 'relay_intent').map(r => r.recipient_identity), [fixtureAddress('dev3')]);
   assert.equal(addedRecords.filter(r => r.kind === 'relay_intent').length, 1, 'only new seat receives briefing');
   await f.service.reconcileRoom(ROOM_ID);
   assert.deepEqual((await f.service.showRoom(ROOM_ID)).seats, extended.seats);
@@ -3158,4 +3162,32 @@ test('invalid planned activation role counts fail before packet creation', async
     await assert.rejects(f.service.createRoom({goal:'Plan',briefing:'Plan',activation_requirements}));
     assert.equal(f.registry.createCalls.length,0);
   }
+});
+
+test('owner admission gives each same-Principal identity a distinct seat and command authority', async () => {
+  const f = fixture({ now: () => TIMES[0] });
+  const room = await create(f);
+  const packet = f.registry.get(ROOM_ID);
+  const alice = fixtureAddress('alice', room.identity_cid);
+  const bob = fixtureAddress('bob', room.identity_cid);
+  packet.localPeers = [{ name: 'Same label', address: alice }, { name: 'Same label', address: bob }];
+  await assert.rejects(f.service.admitLocal(ROOM_ID, { identity: fixtureAddress('alice'), role: 'builder' }), /absent/);
+  const first = await f.service.admitLocal(ROOM_ID, { identity: alice, role: 'builder' });
+  assert.deepEqual(await f.service.admitLocal(ROOM_ID, { identity: alice, role: 'builder' }), first);
+  const second = await f.service.admitLocal(ROOM_ID, { identity: bob, role: 'builder' });
+  assert.notEqual(first.participant_id, second.participant_id);
+  const current = await f.store.load(ROOM_ID);
+  assert.equal(current.state, 'active');
+  assert.equal(current.membership_epoch, 2);
+  assert.equal(packet.addCalls.length, 0);
+  assert.equal(packet.mintCalls.length, 0);
+  await f.service.grantRuntimeCommand(ROOM_ID, { caller_cid: alice, command: 'list-members' });
+  const commands = packet.runtimeCommands;
+  const commandContext = { sender_cid: room.identity_cid, sender_name: 'Same label', request_wire_id: 'test' };
+  const authorized = await commands.listMembers({}, { ...commandContext, sender_identity: 'alice' });
+  const unauthorized = await commands.listMembers({}, { ...commandContext, sender_identity: 'bob' });
+  assert.equal(authorized.ok, true);
+  assert.deepEqual(unauthorized, { ok: false, error: 'unauthorized' });
+  const authored = await f.service.postMessage(ROOM_ID, { text: 'Principal address check' });
+  assert.equal(authored.author.identity, fixtureAddress(room.identity_name, room.identity_cid));
 });

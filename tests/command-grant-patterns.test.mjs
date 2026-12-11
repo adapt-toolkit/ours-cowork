@@ -1,14 +1,15 @@
+import { fixtureAddress } from './fixtures/principal.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { RuntimeCommandGrantInputSchema, RuntimeCommandNameSchema, RuntimeRoleCommandGrantInputSchema } from '../src/contracts.ts';
 
 test('grant schemas accept exact names and bounded terminal namespace patterns, never regex or internal stars', () => {
   for (const command of ['room.show', 'list-members', '*', 'room.*', 'room.command.*', 'consumer.*', 'consumer.orders.*', 'future.*']) {
-    assert.equal(RuntimeCommandGrantInputSchema.safeParse({ caller_cid: 'A'.repeat(64), command }).success, true, command);
+    assert.equal(RuntimeCommandGrantInputSchema.safeParse({ caller_cid: fixtureAddress('A'), command }).success, true, command);
     assert.equal(RuntimeRoleCommandGrantInputSchema.safeParse({ role: 'builder', commands: [command] }).success, true, command);
   }
   for (const command of ['', 'room*', '*.show', 'room.*.show', '**', 'room.**', 'room..*', 'Room.*', 'room.?', '^room.*$', 'room.[a-z]*', ' room.*', 'room.*\n', `${'a'.repeat(128)}.*`]) {
-    assert.equal(RuntimeCommandGrantInputSchema.safeParse({ caller_cid: 'A'.repeat(64), command }).success, false, command);
+    assert.equal(RuntimeCommandGrantInputSchema.safeParse({ caller_cid: fixtureAddress('A'), command }).success, false, command);
   }
   for (const command of ['*', 'room.*', 'consumer.*']) {
     assert.equal(RuntimeCommandNameSchema.safeParse(command).success, false, 'invocations must remain concrete');
@@ -46,7 +47,7 @@ test('RPC and documented grant selectors accept the same wildcard syntax', async
     const validate = ajv.compile(role ? doc.params.properties.commands.items : doc.params.properties.command);
     for (const [command, valid] of [['*', true], ['room.*', true], ['room.command.*', true], ['consumer.*', true], ['room.show', true], ['room*', false], ['room.*.show', false], ['room..*', false], [' room.*', false]]) {
       assert.equal(validate(command), valid, `${method} documents ${command}`);
-      const params = { room_id: 'r1', ...(role ? { role: 'builder', commands: [command] } : { caller_cid: 'A'.repeat(64), command }) };
+      const params = { room_id: 'r1', ...(role ? { role: 'builder', commands: [command] } : { caller_cid: fixtureAddress('A'), command }) };
       if (valid) {
         const result = await routes[method].run(params);
         assert.deepEqual(role ? result.commands : result.command, role ? [command] : command);

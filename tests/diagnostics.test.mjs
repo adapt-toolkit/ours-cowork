@@ -1,3 +1,4 @@
+import { fixtureAddress } from './fixtures/principal.mjs';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -19,11 +20,11 @@ import { RpcDispatcher, TransportServer } from '../src/transports.ts';
 // failure here is a declared test cause, not a reproduction of a production one.
 
 const ROOM_ID = '01jz6y7n8p9q0r1s2t3v4w5x6y';
-const IDENTITY = 'ours-cowork:Room 01jz6y7n';
+const IDENTITY = 'cowork:Room 01jz6y7n';
 const CID = 'AB'.repeat(32);
-const ALICE = 'C1'.repeat(32);
-const BOB = 'C2'.repeat(32);
-const CARA = 'C3'.repeat(32);
+const ALICE = fixtureAddress('alice', 'C1'.repeat(32));
+const BOB = fixtureAddress('bob', 'C2'.repeat(32));
+const CARA = fixtureAddress('cara', 'C3'.repeat(32));
 const AT = '2026-08-02T10:11:12.000Z';
 const MESSAGE_WIRE = 'core-message-wire-in';
 
@@ -56,9 +57,9 @@ function room() {
 class Client {
   calls = [];
   unread = true;
-  contacts = [ALICE, BOB, CARA].map((cid, index) => ({ name: ['Alice', 'Bob', 'Cara'][index], container_id: cid }));
+  contacts = [ALICE, BOB, CARA].map((cid, index) => ({ name: ['Alice', 'Bob', 'Cara'][index], address: cid }));
   listed = {
-    seq: 1, msg_id: 7, from: { id: ALICE, name: 'Alice' },
+    seq: 1, msg_id: 7, from: { id: 'C1'.repeat(32), name: 'Alice', address: ALICE }, peer_identity: 'alice',
     occurred_at_ms: Date.parse('2026-08-15T08:00:00Z'), date: '2026-08-15T08:00:00+00:00',
     encryption: 'e2e', inbox_state: 'unread', status: 'unread', wire_id: MESSAGE_WIRE, reply_to: null,
   };
@@ -69,7 +70,7 @@ class Client {
       transport: 'double_ratchet', delivery_state: null, human_read_at_ms: null,
     };
   }
-  async chooseIdentity() { this.calls.push('chooseIdentity'); return { name: IDENTITY, cid: CID, switchedFrom: null }; }
+  async chooseIdentity() { this.calls.push('chooseIdentity'); return { name: IDENTITY, principalCid: CID, switchedFrom: null }; }
   async listContacts() { this.calls.push('listContacts'); return { contacts: structuredClone(this.contacts) }; }
   async listInvites() { this.calls.push('listInvites'); return []; }
   async listIncomingMessages() { this.calls.push('listIncomingMessages'); return this.unread ? [structuredClone(this.listed)] : []; }

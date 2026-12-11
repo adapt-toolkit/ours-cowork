@@ -1,3 +1,4 @@
+import { identityAddress } from './ours-address.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 
@@ -467,7 +468,7 @@ export class IntakePump {
       await sendRoomBody(this.packet(room.room_id), item.sender_id, {
         version: 1, kind: 'room_msg', room_id: room.room_id, room_name: room.room_name,
         message_id: this.nextMessageId(), at: this.now(), text: error.code,
-        author: { identity: room.identity_cid, display_name: room.identity_name, role: ROOM_ROLE },
+        author: { identity: identityAddress(room.identity_name, room.identity_cid), display_name: room.identity_name, role: ROOM_ROLE },
       });
     } catch { /* refusal remains durable; the fixed private notification is best effort */ }
   }
@@ -678,7 +679,7 @@ export class IntakePump {
           room_name: room.room_name,
           message_id: file.file_id,
           author: {
-            identity: room.identity_cid,
+            identity: identityAddress(room.identity_name, room.identity_cid),
             display_name: room.identity_name,
             role: ROOM_ROLE,
           },

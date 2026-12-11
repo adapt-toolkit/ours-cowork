@@ -9,7 +9,7 @@ import { ConsumerHandlers, MAX_CONSUMER_RESPONSE_BYTES } from '../src/consumer-c
 const definition = { name: 'consumer.orders', description: 'Read order', handler: 'orders', input_schema: {
   type: 'object', properties: { id: { type: 'integer' } }, required: ['id'], additionalProperties: false,
 }, source: 'rest', revision: 1 };
-const context = { sender_cid: 'A'.repeat(64), request_wire_id: 'B'.repeat(64), sender_name: 'Untrusted' };
+const context = { sender_cid: 'A'.repeat(64), sender_identity: 'agent', request_wire_id: 'B'.repeat(64), sender_name: 'Untrusted' };
 const project = ({ source, revision, ...value }) => value;
 async function fixture(t) {
   const root = fs.mkdtempSync(join(tmpdir(), 'cowork-callback-'));
@@ -48,7 +48,7 @@ test('consumer provisions and rotates a private callback credential without expo
   });
   assert.deepEqual(await f.handlers.invoke(definition, 'room', { id: 7 }, context), { ok: true, result: { order: 7 } });
   assert.deepEqual(f.requests[0], { authorization: `Bearer ${first}`, body: { version: 1, command: definition.name,
-    registration_revision: 1, request_id: context.request_wire_id, room_id: 'room', caller_cid: context.sender_cid, arguments: { id: 7 } } });
+    registration_revision: 1, request_id: context.request_wire_id, room_id: 'room', caller_cid: `agent@${context.sender_cid}`, arguments: { id: 7 } } });
   f.handlers.provisionCredential({ handler: 'orders', token: 'rotated-consumer-token' });
   assert.equal((await f.handlers.invoke(definition, 'room', { id: 7 }, context)).error, 'consumer_http_error');
   const restarted = new ConsumerHandlers(f.config);

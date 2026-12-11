@@ -186,7 +186,7 @@ if (process.argv.includes('--external-driver')) {
         credentialPath: join(daemonStateDir, 'daemon-token'), sessionMode: 'external', env: {},
         leaseToken: 'cowork-external-observer',
       });
-      await observer.createRootIdentity({ name: 'External Human', bio: '', exposeLocal: false });
+      await observer.createIdentity({ name: 'External observer', type: 'application', bio: '' });
       assert.equal(resolve((await observer.stateDir()).stateDir), resolve(daemonStateDir));
       stage('shared-daemon-ready');
 
@@ -212,14 +212,14 @@ if (process.argv.includes('--external-driver')) {
       ]);
       const roomId = created.room_id;
       assert.match(roomId, /^[0-7][0-9a-hjkmnp-tv-z]{25}$/);
-      assert.equal(created.identity_name, 'ours-cowork:Shared daemon room');
+      assert.equal(created.identity_name, 'cowork:Shared daemon room');
       stage('room-created');
 
       // The room identity was provisioned in the SHARED daemon, not in a
       // second runtime below cowork's own state directory.
       const hosted = await waitFor(async () => (await observer.identities())
         .find((row) => row.name === created.identity_name), 'the room identity inside the shared daemon');
-      assert.equal(hosted.name, 'ours-cowork:Shared daemon room');
+      assert.equal(hosted.name, 'cowork:Shared daemon room');
       assert.equal(existsSync(join(stateDir, 'ours-sdk')), false);
 
       const listed = await runCli(['room', 'list']);

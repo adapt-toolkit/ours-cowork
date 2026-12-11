@@ -1,3 +1,4 @@
+import { fixtureAddress } from './fixtures/principal.mjs';
 import assert from 'node:assert/strict';
 import { chmod, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer as createHttpServer } from 'node:http';
@@ -336,8 +337,8 @@ test('room commands send exactly one JSONL request over management.sock', async 
     { args: ['room', 'role-command-grants', 'room1'], method: 'room.command.role.grants', params: { room_id: 'room1' } },
     { args: ['room', 'role-command-set', 'room1', '--role', 'Owner', '--commands', 'list-members,remove-member'], method: 'room.command.role.set', params: { room_id: 'room1', role: 'Owner', commands: ['list-members', 'remove-member'] } },
     { args: ['room', 'role-command-set', 'room1', '--role', 'Owner', '--commands', 'none'], method: 'room.command.role.set', params: { room_id: 'room1', role: 'Owner', commands: [] } },
-    { args: ['room', 'command-grant', 'room1', 'A'.repeat(64), 'list-members'], method: 'room.command.grant', params: { room_id: 'room1', caller_cid: 'A'.repeat(64), command: 'list-members' } },
-    { args: ['room', 'command-revoke', 'room1', 'A'.repeat(64), 'remove-member'], method: 'room.command.revoke', params: { room_id: 'room1', caller_cid: 'A'.repeat(64), command: 'remove-member' } },
+    { args: ['room', 'command-grant', 'room1', fixtureAddress('A'), 'list-members'], method: 'room.command.grant', params: { room_id: 'room1', caller_cid: fixtureAddress('A'), command: 'list-members' } },
+    { args: ['room', 'command-revoke', 'room1', fixtureAddress('A'), 'remove-member'], method: 'room.command.revoke', params: { room_id: 'room1', caller_cid: fixtureAddress('A'), command: 'remove-member' } },
     { args: ['room', 'history', 'room1', '--after', '5', '--limit', '20'], method: 'room.history', params: { room_id: 'room1', after: 5, limit: 20 } },
     { args: ['room', 'message', 'room1', '--text', 'Hello'], method: 'room.message', params: { room_id: 'room1', text: 'Hello' } },
     { args: ['room', 'close', 'room1'], method: 'room.close', params: { room_id: 'room1' } },
@@ -351,8 +352,8 @@ test('room commands send exactly one JSONL request over management.sock', async 
     { args: ['room', 'invite', 'room1'], method: 'room.invite', params: { room_id: 'room1', mode: 'one_time', min_accepts: 1 } },
     { args: ['room', 'role-briefing', 'room1', '--role', 'reviewer', '--text', 'Review the diffs'], method: 'room.briefing.role.set', params: { room_id: 'room1', role: 'reviewer', text: 'Review the diffs' } },
     { args: ['room', 'role-briefing', 'room1', '--role', 'reviewer', '--delete'], method: 'room.briefing.role.delete', params: { room_id: 'room1', role: 'reviewer' } },
-    { args: ['room', 'remove', 'room1', 'cid-participant'], method: 'room.participant.remove', params: { room_id: 'room1', participant: 'cid-participant' } },
-    { args: ['room', 'remove', 'room1', 'cid-participant', '--silent'], method: 'room.participant.remove', params: { room_id: 'room1', participant: 'cid-participant', notify: false } },
+    { args: ['room', 'remove', 'room1', fixtureAddress('participant')], method: 'room.participant.remove', params: { room_id: 'room1', participant: fixtureAddress('participant') } },
+    { args: ['room', 'remove', 'room1', fixtureAddress('participant'), '--silent'], method: 'room.participant.remove', params: { room_id: 'room1', participant: fixtureAddress('participant'), notify: false } },
     { args: ['room', 'history', 'room1', '--view', 'participant'], method: 'room.history', params: { room_id: 'room1', view: 'participant', after: 0 } },
     // REST role authorship
     { args: ['room', 'say', 'room1', '--role', 'Reviewer', '--text', 'Reviewed'], method: 'room.say', params: { room_id: 'room1', role: 'Reviewer', text: 'Reviewed' } },
@@ -360,7 +361,7 @@ test('room commands send exactly one JSONL request over management.sock', async 
     { args: ['room', 'rest-role', 'room1', '--role', 'Reviewer', '--remove'], method: 'room.role.rest.remove', params: { room_id: 'room1', role: 'Reviewer' } },
   ];
   for (const command of ['*', 'room.*', 'room.command.*', 'consumer.*']) {
-    for (const action of ['grant', 'revoke']) cases.push({ args: ['room', `command-${action}`, 'room1', 'A'.repeat(64), command], method: `room.command.${action}`, params: { room_id: 'room1', caller_cid: 'A'.repeat(64), command } });
+    for (const action of ['grant', 'revoke']) cases.push({ args: ['room', `command-${action}`, 'room1', fixtureAddress('A'), command], method: `room.command.${action}`, params: { room_id: 'room1', caller_cid: fixtureAddress('A'), command } });
   }
   cases.push({ args: ['room', 'role-command-set', 'room1', '--role', 'builder', '--commands', 'room.*,consumer.*'], method: 'room.command.role.set', params: { room_id: 'room1', role: 'builder', commands: ['room.*', 'consumer.*'] } });
   for (const expected of cases) {
@@ -408,8 +409,10 @@ test('room accept reads secrets only from secure files or bounded stdin and reda
 
 test('room accept rejects argv secrets, source ambiguity, insecure files, and oversized stdin before RPC', async () => {
   await withRpc({ result: {} }, async (rpc) => {
-    const insecure = join(rpc.env.OURS_COWORK_STATE_DIR, 'insecure-invite.txt');
-    await writeFile(insecure, 'private material', { mode: 0o644 });
+    const source = join(rpc.env.OURS_COWORK_STATE_DIR, 'invite.txt');
+    const insecure = join(rpc.env.OURS_COWORK_STATE_DIR, 'invite-link.txt');
+    await writeFile(source, 'private material', { mode: 0o644 });
+    await symlink(source, insecure);
     for (const [args, options] of [
       [['room', 'accept', 'room1', '--role', 'r', '--invite', 'secret'], {}],
       [['room', 'accept', 'room1', '--role', 'r'], {}],

@@ -1,3 +1,4 @@
+import { fixtureAddress } from '../tests/fixtures/principal.mjs';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -27,7 +28,7 @@ import {
 const AT = '2026-08-03T00:00:00.000Z';
 const ROOM_ID = '01jz6y7n8p9q0r1s2t3v4w5x70';
 const MESSAGE_ID = '01jz6y7n8p9q0r1s2t3v4w5x71';
-const CALLER_CID = 'A'.repeat(64);
+const CALLER_ADDRESS = fixtureAddress('alice', 'A'.repeat(64));
 
 function message(seq: number, overrides: Partial<MessageRecordDto> = {}): MessageRecordDto {
   return {
@@ -38,10 +39,10 @@ function message(seq: number, overrides: Partial<MessageRecordDto> = {}): Messag
     at: AT,
     kind: 'message',
     message_id: MESSAGE_ID,
-    author: { identity: 'cid-alice', display_name: 'Alice', role: 'builder' },
+    author: { identity: fixtureAddress('alice'), display_name: 'Alice', role: 'builder' },
     category: 'chat',
     text: `message ${seq}`,
-    recipient_identities: ['cid-room'],
+    recipient_identities: [fixtureAddress('alice', '1'.repeat(64))],
     ...overrides,
   };
 }
@@ -55,7 +56,7 @@ function event(seq: number): CommunicationRecordDto {
     at: AT,
     kind: 'relay_intent',
     message_id: MESSAGE_ID,
-    recipient_identity: 'cid-alice',
+    recipient_identity: fixtureAddress('alice'),
   };
 }
 
@@ -68,13 +69,13 @@ function file(seq: number, overrides: Partial<FileRecordDto> = {}): FileRecordDt
     at: AT,
     kind: 'file',
     file_id: MESSAGE_ID,
-    author: { identity: 'cid-alice', display_name: 'Alice', role: 'builder' },
+    author: { identity: fixtureAddress('alice'), display_name: 'Alice', role: 'builder' },
     filename: 'evidence.bin',
     mime: 'application/octet-stream',
     size: 4,
     sha256: '0'.repeat(64),
     data_base64: 'AAEC/w==',
-    recipient_identities: ['cid-bob'],
+    recipient_identities: [fixtureAddress('bob')],
     source_file_id: 7,
     source_wire_id: 'wire-file-7',
     ...overrides,
@@ -100,7 +101,7 @@ function room(overrides: Partial<RoomDto> = {}): RoomDto {
     room_id: ROOM_ID,
     room_name: 'Operations',
     identity_name: 'cowork-room-operations',
-    identity_cid: 'cid-room',
+    identity_cid: '1'.repeat(64),
     mission: { goal: 'Ship it', briefing: 'Build carefully' },
     state: 'active',
     invites: [],
@@ -116,7 +117,7 @@ describe('room DTO guards', () => {
       version: 2,
       room_id: ROOM_ID,
       identity_name: `cowork-room-${ROOM_ID}`,
-      identity_cid: 'cid-room',
+      identity_cid: '1'.repeat(64),
       mission: { goal: 'Ship it', briefing: 'Build carefully', briefing_version: 1 },
       role_briefings: { reviewer: { text: 'Review carefully', version: 2, updated_at: AT } },
       anonymous: false,
@@ -125,7 +126,7 @@ describe('room DTO guards', () => {
       state: 'active',
       invites: [],
       seats: [{
-        identity: CALLER_CID, display_name: 'Alice', role: 'builder', invite_id: 'invite-1',
+        identity: CALLER_ADDRESS, display_name: 'Alice', role: 'builder', invite_id: 'invite-1',
         accepted_at: AT, participant_id: '01jz6y7n8p9q0r1s2t3v4w5x72', state: 'active',
       }],
       created_at: AT,
@@ -169,19 +170,19 @@ describe('room DTO guards', () => {
     })).toBe(false);
     const grantedRoom = {
       ...daemonRoom,
-      command_grants: [{ caller_cid: CALLER_CID, command: 'list-members' }],
+      command_grants: [{ caller_cid: CALLER_ADDRESS, command: 'list-members' }],
     } as const;
     expect(isRoomDto(grantedRoom)).toBe(true);
     expect(isRoomDto({ ...daemonRoom, command_grants: undefined })).toBe(false);
-    expect(isRoomDto({ ...daemonRoom, command_grants: [{ caller_cid: CALLER_CID, command: 'unknown' }] })).toBe(false);
-    expect(isRoomDto({ ...daemonRoom, command_grants: [{ caller_cid: CALLER_CID.toLowerCase(), command: 'list-members' }] })).toBe(false);
+    expect(isRoomDto({ ...daemonRoom, command_grants: [{ caller_cid: CALLER_ADDRESS, command: 'unknown' }] })).toBe(false);
+    expect(isRoomDto({ ...daemonRoom, command_grants: [{ caller_cid: CALLER_ADDRESS.toLowerCase(), command: 'list-members' }] })).toBe(false);
     expect(isRoomDto({
       ...grantedRoom,
       command_grants: [grantedRoom.command_grants[0], grantedRoom.command_grants[0]],
     })).toBe(false);
     expect(isRoomDto({
       ...daemonRoom,
-      command_grants: [{ caller_cid: 'B'.repeat(64), command: 'list-members' }],
+      command_grants: [{ caller_cid: fixtureAddress('B'), command: 'list-members' }],
     })).toBe(false);
     expect(isRoomDto({
       ...grantedRoom,
@@ -232,7 +233,7 @@ describe('room DTO guards', () => {
   it('validates only browser-facing room, participant, and history shapes', () => {
     const validRoom = room({
       seats: [{
-        identity: 'cid-alice', display_name: 'Alice', role: 'builder',
+        identity: fixtureAddress('alice'), display_name: 'Alice', role: 'builder',
         invite_id: 'invite-1', accepted_at: AT,
       }],
       invites: [invite()],
@@ -266,7 +267,7 @@ describe('room DTO guards', () => {
       CommunicationRecordSchema.parse({
         version: 1, room_id: ROOM_ID, seq: 4, record_id: `${ROOM_ID}:4`, at: AT,
         kind: 'membership_intent', action: 'remove', participant_id: participantId,
-        recipient_identity: 'cid-alice', role: 'reviewer', alias: 'reviewer #1', epoch: 4, notify: true,
+        recipient_identity: fixtureAddress('alice'), role: 'reviewer', alias: 'reviewer #1', epoch: 4, notify: true,
       }),
       CommunicationRecordSchema.parse({
         version: 1, room_id: ROOM_ID, seq: 5, record_id: `${ROOM_ID}:5`, at: AT,
@@ -324,7 +325,7 @@ describe('room DTO guards', () => {
     const membershipIntent = {
       version: 1, room_id: ROOM_ID, seq: 4, record_id: `${ROOM_ID}:4`, at: AT,
       kind: 'membership_intent', action: 'remove', participant_id: participantId,
-      recipient_identity: 'cid-alice', role: 'reviewer', epoch: 4, notify: true,
+      recipient_identity: fixtureAddress('alice'), role: 'reviewer', epoch: 4, notify: true,
     };
     const membershipResult = {
       version: 1, room_id: ROOM_ID, seq: 5, record_id: `${ROOM_ID}:5`, at: AT,
@@ -358,20 +359,20 @@ describe('room DTO guards', () => {
       { ...valid, at: '2026-08-03' },
       { ...valid, record_id: `${ROOM_ID}:2` },
       { ...valid, author: { ...valid.author, extra: true } },
-      { ...valid, recipient_identities: ['cid-a', 'cid-a'] },
+      { ...valid, recipient_identities: [fixtureAddress('a'), fixtureAddress('a')] },
       { ...valid, source_msg_id: -1 },
       { ...valid, source_wire_id: '' },
       { ...event(2), notified: true },
       {
         version: 1, room_id: ROOM_ID, seq: 2, record_id: `${ROOM_ID}:2`, at: AT,
-        kind: 'close_notice_result', intent_record_id: 'intent-2', recipient_identity: 'cid-a',
+        kind: 'close_notice_result', intent_record_id: 'intent-2', recipient_identity: fixtureAddress('a'),
         status: 'skipped_removed', notified: false, key_material_retained: true,
       },
     ]) expect(isHistoryDto([invalid])).toBe(false);
 
     expect(isHistoryDto([{
       version: 1, room_id: ROOM_ID, seq: 2, record_id: `${ROOM_ID}:2`, at: AT,
-      kind: 'close_notice_result', intent_record_id: 'intent-2', recipient_identity: 'cid-a',
+      kind: 'close_notice_result', intent_record_id: 'intent-2', recipient_identity: fixtureAddress('a'),
       status: 'queued', notified: false, key_material_retained: true, uncertain_after_restart: true,
     }])).toBe(true);
 
@@ -384,7 +385,7 @@ describe('room DTO guards', () => {
       {
         version: 1, room_id: ROOM_ID, seq: 5, record_id: `${ROOM_ID}:5`, at: AT,
         kind: 'relay_result', intent_record_id: `${ROOM_ID}:4`, file_id: MESSAGE_ID,
-        recipient_identity: 'cid-bob', status: 'skipped_removed', metadata_wire_id: 'wire-meta',
+        recipient_identity: fixtureAddress('bob'), status: 'skipped_removed', metadata_wire_id: 'wire-meta',
       },
     ])).toBe(true);
     for (const invalid of [
@@ -406,7 +407,7 @@ describe('room DTO guards', () => {
     });
     const valid = room({
       invites: [source, pending],
-      seats: [{ identity: 'cid-alice', display_name: 'Alice', role: 'builder', invite_id: source.invite_id, accepted_at: AT }],
+      seats: [{ identity: fixtureAddress('alice'), display_name: 'Alice', role: 'builder', invite_id: source.invite_id, accepted_at: AT }],
     });
     expect(isRoomDto(valid)).toBe(true);
     expect(isRoomDto({ ...valid, command_grants: [] })).toBe(false);
@@ -434,10 +435,10 @@ describe('room DTO guards', () => {
       { ...valid, invites: [{ ...source, blob: 'must never be durable' }, pending] },
       { ...valid, invites: [{ ...source, extra: true }, pending] },
       { ...valid, invites: [{ ...source, role: '' }, pending] },
-      { ...valid, invites: [{ ...source, accepted_cids: ['cid-a', 'cid-a'] }, pending] },
+      { ...valid, invites: [{ ...source, accepted_cids: [fixtureAddress('a'), fixtureAddress('a')] }, pending] },
       { ...valid, invites: [{ ...source, mode: 'one_time', min_accepts: 2 }, pending] },
       { ...valid, invites: [source, { ...pending, recovery_confirmed: undefined }] },
-      { ...valid, invites: [source, { ...pending, accepted_cids: ['cid-a'] }] },
+      { ...valid, invites: [source, { ...pending, accepted_cids: [fixtureAddress('a')] }] },
       { ...valid, invites: [{ ...source, state: 'live' }, pending] },
       { ...valid, invites: [source, { ...pending, role: 'different' }] },
       { ...valid, invites: [source, pending, { ...pending, invite_id: 'invite-another' }] },
@@ -457,16 +458,16 @@ describe('room DTO guards', () => {
       identity_cid: '', identity_name: `cowork-room-${ROOM_ID}`, status: 'packet_pending', state: 'provisioning',
     }))).toBe(false);
     expect(isRoomDto(room({
-      identity_cid: '', identity_name: 'ours-cowork:Operations', status: 'packet_pending', state: 'provisioning',
+      identity_cid: '', identity_name: 'cowork:Operations', status: 'packet_pending', state: 'provisioning',
     }))).toBe(true);
     const longName = '🤖'.repeat(64);
     expect(isRoomDto(room({
       room_name: longName,
-      identity_cid: '', identity_name: `ours-cowork:${'🤖'.repeat(52)}`, status: 'packet_pending', state: 'provisioning',
+      identity_cid: '', identity_name: `cowork:${'🤖'.repeat(57)}`, status: 'packet_pending', state: 'provisioning',
     }))).toBe(true);
     expect(isRoomDto(room({
       room_name: longName,
-      identity_cid: '', identity_name: `ours-cowork:${longName}`, status: 'packet_pending', state: 'provisioning',
+      identity_cid: '', identity_name: `cowork:${longName}`, status: 'packet_pending', state: 'provisioning',
     }))).toBe(false);
     expect(isRoomDto(room({
       identity_cid: '', identity_name: `ours-cowork-${ROOM_ID}`, status: 'packet_pending', state: 'provisioning',
@@ -494,7 +495,7 @@ describe('history model', () => {
   it('projects messages and files by numeric seq while rendering briefings separately', () => {
     const rows = projectChat([
       message(3, {
-        author: { identity: 'cid-room', display_name: 'Room', role: 'room' },
+        author: { identity: '1'.repeat(64), display_name: 'Room', role: 'room' },
         text: 'Room update',
       }),
       message(1, { category: 'briefing', text: 'Mission briefing' }),
@@ -518,7 +519,7 @@ describe('history model', () => {
     expect(projectEvents(records).map((row) => row.seq)).toEqual([2, 4]);
     expect(projectChat(records)[1]).toEqual({
       type: 'file', seq: 3, recordId: `${ROOM_ID}:3`, fileId: MESSAGE_ID, at: AT,
-      author: { identity: 'cid-alice', display_name: 'Alice', role: 'builder' },
+      author: { identity: fixtureAddress('alice'), display_name: 'Alice', role: 'builder' },
       filename: 'evidence.bin', mime: 'application/octet-stream', size: 4,
       sha256: '0'.repeat(64), dataBase64: 'AAEC/w==',
     });
@@ -583,8 +584,8 @@ describe('room lifecycle model', () => {
   it('sums unmet non-revoked invite requirements without going negative', () => {
     const target = room({
       invites: [
-        invite({ invite_id: 'a', min_accepts: 3, accepted_cids: ['cid-a'] }),
-        invite({ invite_id: 'b', min_accepts: 1, accepted_cids: ['cid-b', 'cid-c'] }),
+        invite({ invite_id: 'a', min_accepts: 3, accepted_cids: [fixtureAddress('a')] }),
+        invite({ invite_id: 'b', min_accepts: 1, accepted_cids: [fixtureAddress('b'), fixtureAddress('c')] }),
         invite({ invite_id: 'c', min_accepts: 4, accepted_cids: [], state: 'revoked' }),
         invite({ invite_id: 'd', min_accepts: 2, accepted_cids: [], state: 'replacement_required' }),
       ],
@@ -596,9 +597,9 @@ describe('room lifecycle model', () => {
 
 describe('host thread archive decoding',()=>{
  const participant='01jz6y7n8p9q0r1s2t3v4w5x72';
- const root={...message(2),author:{identity:CALLER_CID,display_name:'Alice',role:'builder'},text:'Thread: Review',scope:{thread_id:MESSAGE_ID},thread_root:{schema_version:1,thread_id:MESSAGE_ID,topic:'Review',creator_participant_id:participant,members:[{identity:CALLER_CID,participant_id:participant}],idempotency_key:'host-secret',fingerprint:'0'.repeat(64)}};
+ const root={...message(2),author:{identity:CALLER_ADDRESS,display_name:'Alice',role:'builder'},text:'Thread: Review',scope:{thread_id:MESSAGE_ID},thread_root:{schema_version:1,thread_id:MESSAGE_ID,topic:'Review',creator_participant_id:participant,members:[{identity:CALLER_ADDRESS,participant_id:participant}],idempotency_key:'host-secret',fingerprint:'0'.repeat(64)}};
  const child={...message(3),message_id:'01jz6y7n8p9q0r1s2t3v4w5x73',scope:{thread_id:MESSAGE_ID,parent_key:`message:${MESSAGE_ID}`},source_reply_to:{wire_id:'root-copy'}};
- const rejection={version:1,room_id:ROOM_ID,seq:4,record_id:`${ROOM_ID}:4`,at:AT,kind:'intake_rejection',source_kind:'message',source_msg_id:0,source_wire_id:'rejected-wire',sender_identity:CALLER_CID,sender_participant_id:participant,fingerprint:'0'.repeat(64),error:'reply_target_unavailable',notification_attempt_claimed:true};
+ const rejection={version:1,room_id:ROOM_ID,seq:4,record_id:`${ROOM_ID}:4`,at:AT,kind:'intake_rejection',source_kind:'message',source_msg_id:0,source_wire_id:'rejected-wire',sender_identity:CALLER_ADDRESS,sender_participant_id:participant,fingerprint:'0'.repeat(64),error:'reply_target_unavailable',notification_attempt_claimed:true};
  const skipped={...event(5),kind:'relay_result',intent_record_id:`${ROOM_ID}:4`,status:'skipped_reply_unavailable'};
  it('accepts complete host root, descendant, rejection and unavailable relay rows with global IDs',()=>{
   expect(isHistoryDto([message(1),root,child,rejection,skipped])).toBe(true);

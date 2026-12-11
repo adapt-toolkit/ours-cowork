@@ -81,7 +81,7 @@ export class OwnerCleanup {
 
   private async replaySerial(): Promise<void> {
     if (!fs.existsSync(this.directory)) return;
-    this.checkPrivate(this.directory, true);
+    this.checkOwnedPath(this.directory, true);
     for (const name of fs.readdirSync(this.directory).filter((value) => /^[a-f0-9]{64}\.json$/.test(value)).sort()) {
       const path = join(this.directory, name);
       let record: TerminalRecord;
@@ -103,17 +103,17 @@ export class OwnerCleanup {
   private prepareDirectory(): void {
     try { fs.mkdirSync(this.directory, { mode: 0o700 }); }
     catch (error) { if (!hasCode(error, 'EEXIST')) throw error; }
-    this.checkPrivate(this.directory, true);
+    this.checkOwnedPath(this.directory, true);
   }
-  private checkPrivate(path: string, directory: boolean): void {
+  private checkOwnedPath(path: string, directory: boolean): void {
     const stat = fs.lstatSync(path);
     if ((directory ? !stat.isDirectory() : !stat.isFile()) || stat.isSymbolicLink()
-      || (stat.mode & 0o077) !== 0 || (process.getuid && stat.uid !== process.getuid())) {
-      throw new Error('terminal owner state must be private and owned by the current user');
+      || (process.getuid && stat.uid !== process.getuid())) {
+      throw new Error('terminal owner state must have the expected file type and be owned by the current user');
     }
   }
   private read(path: string): TerminalRecord {
-    this.checkPrivate(path, false);
+    this.checkOwnedPath(path, false);
     const fd = fs.openSync(path, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
     try {
       if (fs.fstatSync(fd).size > 16_384) throw new Error('invalid terminal owner record size');

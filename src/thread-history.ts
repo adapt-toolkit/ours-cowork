@@ -8,15 +8,19 @@ import type { Row } from './reply-threading.ts';
 import { ThreadFailure } from './thread-contracts.ts';
 import { activeThreadSeat, classifyThreadAssociation, publicThreadAuthor, publicThreadMetadata } from './threads.ts';
 
+// Anonymous participant views identify authors by room-local participant IDs.
+const PublicAuthorSchema = AuthorSnapshotSchema.extend({
+  identity: z.union([AuthorSnapshotSchema.shape.identity, LowerCrockfordUlidSchema]),
+});
 const PublicThreadSchema = z.object({ schema_version: z.literal(1), thread_id: LowerCrockfordUlidSchema }).strict();
 const PublicThreadMetadataSchema = PublicThreadSchema.extend({
-  topic: z.string(), creator: AuthorSnapshotSchema,
+  topic: z.string(), creator: PublicAuthorSchema,
   participant_ids: z.array(LowerCrockfordUlidSchema), created_at: Rfc3339Schema,
 }).strict();
 const PublicMessageShape = {
   version: z.literal(1), room_id: LowerCrockfordUlidSchema, seq: z.number().int().positive().safe(),
   record_id: z.string(), at: Rfc3339Schema, kind: z.literal('message'), message_id: LowerCrockfordUlidSchema,
-  author: AuthorSnapshotSchema, category: z.enum(['briefing', 'role_briefing', 'chat', 'membership']),
+  author: PublicAuthorSchema, category: z.enum(['briefing', 'role_briefing', 'chat', 'membership']),
   briefing_role: RoleSchema.optional(), briefing_version: z.number().int().positive().safe().optional(),
   membership: MembershipNoticeSchema.optional(), text: MessageTextSchema,
 };

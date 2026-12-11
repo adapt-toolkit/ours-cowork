@@ -9,7 +9,7 @@ import { PacketRegistry } from '../src/packets.ts';
 import { RoomOwnerLedger } from '../src/room-owners.ts';
 
 const ROOM_ID = '01jz6y7n8p9q0r1s2t3v4w5x6y';
-const IDENTITY = 'ours-cowork:Room 01jz6y7n';
+const IDENTITY = 'cowork:Room 01jz6y7n';
 const CID = 'AB'.repeat(32);
 const DAEMON = '11111111-2222-4333-8444-555555555555';
 const OTHER_DAEMON = '99999999-2222-4333-8444-555555555555';
@@ -53,9 +53,9 @@ class FakeDaemon {
           throw Object.assign(new Error('currently bound to another live session'), { code: 'TX_FAILED' });
         }
         this.leases.set(name, owner);
-        return { name, cid: CID, switchedFrom: null };
+        return { name, principalCid: CID, switchedFrom: null };
       },
-      createIdentity: async ({ name }) => { this.identities.add(name); this.leases.set(name, owner); return { info: { cid: CID } }; },
+      createIdentity: async ({ name }) => { this.identities.add(name); this.leases.set(name, owner); return { info: { principalCid: CID } }; },
       listContacts: async () => ({ contacts: [], origins: {} }),
       listInvites: async () => [],
       releaseLease: async () => {
@@ -85,20 +85,18 @@ test('ledger records a private owner before use and forgets only that exact owne
   ledger.forget(ROOM_ID, 'cowork-' + '0'.repeat(32));
   assert.equal(ledger.recorded(ROOM_ID), owner);
   chmodSync(join(ledger.directory, `${ROOM_ID}.json`), 0o644);
-  assert.throws(() => ledger.recorded(ROOM_ID), /private 0600/);
+  assert.equal(ledger.recorded(ROOM_ID), owner);
   chmodSync(join(ledger.directory, `${ROOM_ID}.json`), 0o600);
   ledger.forget(ROOM_ID, owner);
   assert.equal(existsSync(join(ledger.directory, `${ROOM_ID}.json`)), false);
   assert.throws(() => new RoomOwnerLedger(dir, 'not-a-uuid'), /daemon instance UUID/);
 
-  // Reads and deletes refuse a ledger directory that is not private.
+  // Existing owner directory modes are accepted.
   const kept = ledger.mint(ROOM_ID);
   chmodSync(ledger.directory, 0o755);
-  assert.throws(() => ledger.recorded(ROOM_ID), /private and owned/);
-  assert.throws(() => ledger.forget(ROOM_ID, kept), /private and owned/);
-  assert.throws(() => ledger.mint(ROOM_ID), /private and owned/);
-  chmodSync(ledger.directory, 0o700);
   assert.equal(ledger.recorded(ROOM_ID), kept);
+  ledger.forget(ROOM_ID, kept);
+  assert.equal(ledger.recorded(ROOM_ID), undefined);
 });
 
 test('a host lost without any terminal release reconnects as its recorded room owner', async (t) => {
@@ -196,7 +194,6 @@ test('a corrupt or unsafe owner record fails the restore closed before any attac
     (path) => writeFileSync(path, '{not json', { mode: 0o600 }),
     (path) => writeFileSync(path, JSON.stringify({ version: 1, room_id: ROOM_ID, daemon_instance_id: DAEMON, owner_instance_id: 'someone-else' }), { mode: 0o600 }),
     (path) => writeFileSync(path, JSON.stringify({ version: 1, room_id: '01jz6y7n8p9q0r1s2t3v4w5x6z', daemon_instance_id: DAEMON, owner_instance_id: 'cowork-' + 'a'.repeat(32) }), { mode: 0o600 }),
-    (path) => chmodSync(path, 0o640),
     (path) => { nodeFs.renameSync(path, path + '.real'); nodeFs.symlinkSync(path + '.real', path); },
     (path) => nodeFs.linkSync(path, path + '.alias'),
   ]) {

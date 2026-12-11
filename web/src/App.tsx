@@ -1,3 +1,4 @@
+import { identityAddress } from '../../src/ours-address.ts';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { RpcError, rpcCall } from './api/rpc';
@@ -480,7 +481,7 @@ export function CoworkApp({ rpc = browserRpc, clock }: { rpc?: RpcClient; clock?
         || result.room_id !== roomId
         || result.category !== 'chat'
         || result.text !== text
-        || result.author.identity !== requestedRoom.identity_cid
+        || result.author.identity !== identityAddress(requestedRoom.identity_name, requestedRoom.identity_cid)
         || result.author.display_name !== requestedRoom.identity_name
         || result.author.role !== 'room') throw new Error('daemon returned invalid message confirmation');
       if (deletedRoomIdsRef.current.has(roomId)) return;

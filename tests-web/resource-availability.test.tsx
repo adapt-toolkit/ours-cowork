@@ -4,7 +4,7 @@ import {afterEach,expect,it,vi} from 'vitest';
 import {CoworkApp,type RpcClient} from '../web/src/App';
 import type {ResourceDelivery} from '../web/src/state/poller';
 const ID='01jz6y7n8p9q0r1s2t3v4w5x70';
-const room={version:1,room_id:ID,room_name:'Available sibling',identity_name:'cowork-room',identity_cid:'cid-room',mission:{goal:'Goal',briefing:'Brief'},state:'active',invites:[],seats:[],created_at:'2026-08-03T00:00:00.000Z'};
+const room={version:1,room_id:ID,room_name:'Available sibling',identity_name:'cowork-room',identity_cid: '1'.repeat(64),mission:{goal:'Goal',briefing:'Brief'},state:'active',invites:[],seats:[],created_at:'2026-08-03T00:00:00.000Z'};
 afterEach(()=>{location.hash='';});
 it('canonical success enables independent commands before every selected resource is ready',async()=>{
  let delivery!:ResourceDelivery;

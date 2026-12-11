@@ -1,3 +1,4 @@
+import { fixtureAddress } from '../tests/fixtures/principal.mjs';
 import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import React from 'react';
@@ -25,12 +26,12 @@ function room(roomId: string, goal: string, state: RoomDto['state']): RoomDto {
       mode: 'public',
       role: 'builder',
       min_accepts: 2,
-      accepted_cids: ['cid-alice'],
+      accepted_cids: [fixtureAddress('alice')],
       state: 'live',
       created_at: AT,
     }],
     seats: state === 'closed' ? [] : [{
-      identity: 'cid-alice', display_name: 'Alice', role: 'builder',
+      identity: fixtureAddress('alice'), display_name: 'Alice', role: 'builder',
       invite_id: `invite-${roomId}`, accepted_at: AT,
     }],
     created_at: AT,
@@ -125,7 +126,7 @@ describe('CoworkApp room orchestration', () => {
 
   it('loads a host history page with scoped messages and keeps rejection and relay rows in the archive', async () => {
     const release = room(ROOM_ONE, 'Thread archive room', 'active');
-    const caller = 'A'.repeat(64), participant = '01jz6y7n8p9q0r1s2t3v4w5xa1';
+    const caller = fixtureAddress('alice', 'A'.repeat(64)), participant = '01jz6y7n8p9q0r1s2t3v4w5xa1';
     const threadId = '01jz6y7n8p9q0r1s2t3v4w5xt1';
     const common = { version: 1, room_id: ROOM_ONE, at: AT };
     const message = { ...common, kind: 'message', author: { identity: caller, display_name: 'Alice', role: 'builder' }, category: 'chat', recipient_identities: [caller] };

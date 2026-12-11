@@ -104,6 +104,8 @@ jobs:
       - name: Compute nightly version
         id: version
         run: bash .github/workflows/scripts/nightly-version.sh
+        env:
+          NIGHTLY_BASE_MAJOR: "3"
       - if: steps.version.outputs.publish == 'true'
         run: npm run build
       - name: Verify nightly artifact

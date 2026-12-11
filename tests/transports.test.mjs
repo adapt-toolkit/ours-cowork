@@ -1,3 +1,4 @@
+import { fixtureAddress } from './fixtures/principal.mjs';
 import assert from 'node:assert/strict';
 import * as realFs from 'node:fs';
 import { chmodSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -103,7 +104,7 @@ test('the exhaustive service route table marks every route auth:true', () => {
   ].sort());
   assert(Object.values(routes).every((route) => route.auth === true));
   const privateRoutes = createPrivateServiceRoutes(service);
-  assert.deepEqual(Object.keys(privateRoutes), ['room.accept']);
+  assert.deepEqual(Object.keys(privateRoutes), ['room.admit-local', 'room.accept']);
   assert(Object.values(privateRoutes).every((route) => route.auth === true));
 });
 
@@ -116,7 +117,7 @@ test('external invite acceptance has strict params and is excluded from the ordi
   const privateDispatcher = new RpcDispatcher(createPrivateServiceRoutes(service));
   const envelope = {
     version: 1, id: 'accept', method: 'room.accept',
-    params: { room_id: 'r1', role: 'reviewer', invite: 'secret', expected_cid: 'AB'.repeat(32) },
+    params: { room_id: 'r1', role: 'reviewer', invite: 'secret', expected_cid: fixtureAddress('reviewer', 'AB'.repeat(32)) },
   };
   assert.equal((await ordinary.dispatch(envelope)).error.code, 'method_not_found');
   assert.deepEqual(await privateDispatcher.dispatch(envelope), {
@@ -124,7 +125,7 @@ test('external invite acceptance has strict params and is excluded from the ordi
   });
   assert.deepEqual(calls, [[
     'acceptExternalInvite', 'r1',
-    { role: 'reviewer', invite: 'secret', expected_cid: 'AB'.repeat(32) },
+    { role: 'reviewer', invite: 'secret', expected_cid: fixtureAddress('reviewer', 'AB'.repeat(32)) },
   ]]);
   assert.equal((await privateDispatcher.dispatch({
     ...envelope, params: { ...envelope.params, extra: true },
@@ -151,16 +152,16 @@ test('room membership and briefing verbs are reachable over authenticated RPC wi
   await send('room.briefing.role.delete', { room_id: 'r1', role: 'reviewer' });
   assert.deepEqual(calls.at(-1), ['deleteRoleBriefing', 'r1', { role: 'reviewer' }]);
 
-  await send('room.participant.remove', { room_id: 'r1', participant: 'cid-a', notify: false });
-  assert.deepEqual(calls.at(-1), ['removeParticipant', 'r1', { participant: 'cid-a', notify: false }]);
+  await send('room.participant.remove', { room_id: 'r1', participant: fixtureAddress('a'), notify: false });
+  assert.deepEqual(calls.at(-1), ['removeParticipant', 'r1', { participant: fixtureAddress('a'), notify: false }]);
 
   const beforeRemovedMethod = calls.length;
   assert.equal((await send('room.participant.replace', {
-    room_id: 'r1', participant: 'cid-a',
+    room_id: 'r1', participant: fixtureAddress('a'),
   })).error.code, 'method_not_found');
   assert.equal(calls.length, beforeRemovedMethod);
 
-  const cid = 'A'.repeat(64);
+  const cid = `alice@${'A'.repeat(64)}`;
   await send('room.command.grants', { room_id: 'r1' });
   assert.deepEqual(calls.at(-1), ['runtimeCommandGrants', 'r1']);
   await send('room.command.role.grants', { room_id: 'r1' });
@@ -196,7 +197,7 @@ test('room membership and briefing verbs are reachable over authenticated RPC wi
   // strictness: unknown keys never reach the service
   for (const [method, params] of [
     ['room.briefing.role.set', { room_id: 'r1', role: 'x', text: 't', extra: true }],
-    ['room.participant.remove', { room_id: 'r1', participant: 'cid-a', alias: 'spoof' }],
+    ['room.participant.remove', { room_id: 'r1', participant: fixtureAddress('a'), alias: 'spoof' }],
     ['room.command.grant', { room_id: 'r1', caller_cid: cid, command: 'unknown' }],
     ['room.command.revoke', { room_id: 'r1', caller_cid: 'Alice', command: 'list-members' }],
   ]) {
@@ -227,7 +228,7 @@ test('role-authorship verbs are reachable over REST with strict params and no ne
   // No author-like field of any spelling reaches the service: role is the only
   // caller-controlled authorship input the transport will carry.
   for (const [method, params] of [
-    ['room.say', { room_id: 'r1', role: 'Reviewer', text: 't', identity: 'cid-forged' }],
+    ['room.say', { room_id: 'r1', role: 'Reviewer', text: 't', identity: fixtureAddress('forged') }],
     ['room.say', { room_id: 'r1', role: 'Reviewer', text: 't', display_name: 'Alice' }],
     ['room.say', { room_id: 'r1', role: 'Reviewer', text: 't', author_alias: 'builder #1' }],
     ['room.role.rest.add', { room_id: 'r1', role: 'Reviewer', expires_at: 'never' }],

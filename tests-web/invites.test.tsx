@@ -1,3 +1,4 @@
+import { fixtureAddress } from '../tests/fixtures/principal.mjs';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import React from 'react';
@@ -9,7 +10,7 @@ import { validateConfirmedRecoveryInvite, validateCreatedInviteReceipt, validate
 
 const ROOM_ONE = '01jz6y7n8p9q0r1s2t3v4w5x70';
 const ROOM_TWO = '01jz6y7n8p9q0r1s2t3v4w5x71';
-const base: RoomDto = { version: 1, room_id: ROOM_ONE, room_name: 'Ship room', identity_name: 'cowork-room', identity_cid: 'cid-room', mission: { goal: 'Ship', briefing: 'Brief' }, state: 'provisioning', invites: [], seats: [], created_at: '2026-08-03T00:00:00Z' };
+const base: RoomDto = { version: 1, room_id: ROOM_ONE, room_name: 'Ship room', identity_name: 'cowork-room', identity_cid: '1'.repeat(64), mission: { goal: 'Ship', briefing: 'Brief' }, state: 'provisioning', invites: [], seats: [], created_at: '2026-08-03T00:00:00Z' };
 
 describe('invite management', () => {
   it('submits once and forgets a copied create secret on close', async () => {
@@ -108,7 +109,7 @@ describe('invite management', () => {
   it('accepts every exact idempotent confirmation replay state and nonzero accepted CIDs', () => {
     const pending: InviteReceiptDto = { room_id: base.room_id, invite: { invite_id: 'new-replay', mode: 'public', role: 'reviewer', min_accepts: 2, accepted_cids: [], state: 'receipt_pending', recovery_of: 'old-replay', recovery_confirmed: false, created_at: base.created_at }, blob: 'REPLAY-SECRET', reusable: true, recovery_of: 'old-replay' };
     for (const state of ['live', 'consumed', 'replacement_required', 'revoked'] as const) {
-      const confirmed = { ...pending.invite, state, recovery_confirmed: true, accepted_cids: ['cid-alice'] };
+      const confirmed = { ...pending.invite, state, recovery_confirmed: true, accepted_cids: [fixtureAddress('alice')] };
       expect(validateConfirmedRecoveryInvite(confirmed, pending)).toEqual(confirmed);
     }
     for (const rejected of [

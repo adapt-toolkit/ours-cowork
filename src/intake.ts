@@ -387,7 +387,7 @@ export class IntakePump {
         source_msg_id: item.msg_id,
         ...(item.wire_id === '' ? {} : { source_wire_id: item.wire_id }),
         ...(item.reply_to == null ? {} : { source_reply_to: item.reply_to }),
-      });
+      }, { relayAt: () => this.now() });
       if (appended.kind !== 'message') throw new Error('storage returned the wrong participant message kind');
       message = appended;
     }

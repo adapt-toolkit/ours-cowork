@@ -235,7 +235,7 @@ export class CoworkDaemon {
     this.checkpoint();
     try {
       this.host = this.options.host ?? createOursHost(config, this.options.log, this.options.registerOwner);
-      this.store = this.options.store ?? new CoworkStore(config.stateDir, this.options.trace ? { trace: this.options.trace } : {});
+      this.store = this.options.store ?? new CoworkStore(config.stateDir, { archiveLimit: 32, trace: this.options.trace });
       if (this.store instanceof CoworkStore) this.store.setResourceHealth('process', false);
 
       // The closure deliberately queues notifications until every recovery
@@ -457,6 +457,8 @@ export class CoworkDaemon {
     }
     this.hostBooted = false;
     this.hostStartAttempted = false;
+    try { if (this.store instanceof CoworkStore) this.store.closeArchives(); }
+    catch (error) { errors.push(error); requiresProcessExit = true; }
     try { this.lockHandle?.release(); } catch (error) { errors.push(error); }
     this.lockHandle = undefined;
     this.cleanupComplete = true;

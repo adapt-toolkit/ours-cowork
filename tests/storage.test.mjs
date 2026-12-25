@@ -830,6 +830,115 @@ test('later opens reject unknown schema versions without executing repair DDL', 
   assert.deepEqual(readFileSync(path), archiveBytes);
 });
 
+test('inbox commit includes ordered relay intents or rolls back entirely and reopens cleanly', async t => {
+  const { stateDir, cleanup } = temporaryStore();
+  let fail = true;
+  const store = new CoworkStore(stateDir, { archiveLimit: 2,
+    beforeRecordCommit: () => { if (fail) throw new Error('injected failure'); } });
+  t.after(() => { try { store.closeArchives(); } finally { cleanup(); } });
+  await store.create(room());
+  const draft = message(1, { source_msg_id: 7, recipient_identities: [fixtureAddress('cara'), fixtureAddress('bob')] });
+  const append = () => store.append(ROOM_ID, draft, { relayAt: () => AT });
+  await assert.rejects(append(), /injected failure/);
+  assert.equal(existsSync(join(stateDir, 'rooms', ROOM_ID, 'archive.sqlite3-wal')), false);
+  assert.deepEqual(await store.read(ROOM_ID), []);
+  fail = false;
+  await append();
+  const records = await store.read(ROOM_ID);
+  assert.deepEqual(records.map(x => x.kind), ['message', 'relay_intent', 'relay_intent']);
+  assert.deepEqual(records.slice(1).map(x => x.recipient_identity), [fixtureAddress('bob'), fixtureAddress('cara')]);
+  assert.deepEqual(await store.recordsNeedingRelayIntents(ROOM_ID), []);
+  await assert.rejects(append(), /UNIQUE/);
+  assert.equal(existsSync(join(stateDir, 'rooms', ROOM_ID, 'archive.sqlite3-wal')), false);
+  assert.deepEqual(await store.read(ROOM_ID), records);
+});
+
+test('daemon keeps a bounded set of FULL-sync WAL connections and releases it on shutdown and delete', async t => {
+  const { stateDir, cleanup } = temporaryStore();
+  const store = new CoworkStore(stateDir, { archiveLimit: 2 });
+  t.after(() => { try { store.closeArchives(); } finally { cleanup(); } });
+  const ids = ['a', 'b', 'c'].map(suffix => ROOM_ID.slice(0, -1) + suffix);
+  const path = id => join(stateDir, 'rooms', id, 'archive.sqlite3-wal');
+  for (const id of ids) {
+    await store.create(room({ room_id: id, identity_name: 'cowork-room-' + id }));
+    await store.append(id, message(1, { room_id: id }));
+    assert.equal(existsSync(path(id)), true);
+    assert.deepEqual(await store.durability(id), { journalMode: 'wal', synchronous: 2 });
+  }
+  assert.equal(existsSync(path(ids[0])), false);
+  await store.save(room({ room_id: ids[1], identity_name: 'cowork-room-' + ids[1], state: 'closed', closed_at: AT }));
+  await store.delete(ids[1]);
+  assert.equal(existsSync(join(stateDir, 'rooms', ids[1])), false);
+  await store.create(room({ room_id: ids[1], identity_name: 'cowork-room-' + ids[1] }));
+  assert.deepEqual(await store.read(ids[1]), []);
+  store.closeArchives();
+  assert.equal(existsSync(path(ids[2])), false);
+  const reader = new CoworkStore(stateDir);
+  for (const id of [ids[0], ids[2]]) assert.equal((await reader.read(id))[0].room_id, id);
+});
+
+for (const limit of [1, 2]) test('damaged WAL cannot block other rooms at capacity ' + limit, async t => {
+  const { stateDir, cleanup } = temporaryStore();
+  const store = new CoworkStore(stateDir, { archiveLimit: limit });
+  t.after(() => { try { store.closeArchives(); } finally { cleanup(); } });
+  const ids = ['a', 'b', 'c', 'd'].map(suffix => ROOM_ID.slice(0, -1) + suffix);
+  for (const id of ids) await store.create(room({ room_id: id, identity_name: 'cowork-room-' + id }));
+  for (const id of ids.slice(0, limit)) await store.read(id);
+  const wal = join(stateDir, 'rooms', ids[0], 'archive.sqlite3-wal');
+  fs.renameSync(wal, wal + '.old');
+  try {
+    writeFileSync(wal, 'replacement');
+    for (const id of ids.slice(limit).concat(ids.slice(1, limit))) {
+      const row = await store.append(id, message(1, { room_id: id }));
+      assert.deepEqual(await store.read(id), [row]);
+    }
+    await assert.rejects(store.read(ids[0]), /sidecar changed/);
+    assert.equal(readFileSync(wal, 'utf8'), 'replacement');
+  } finally { fs.renameSync(wal + '.old', wal); }
+  assert.deepEqual(await store.read(ids[0]), []);
+});
+
+test('daemon reports both transaction failure and unsafe close', async t => {
+  const { stateDir, cleanup } = temporaryStore();
+  const wal = join(stateDir, 'rooms', ROOM_ID, 'archive.sqlite3-wal');
+  const store = new CoworkStore(stateDir, { archiveLimit: 1, beforeRecordCommit() {
+    fs.renameSync(wal, wal + '.old');
+    writeFileSync(wal, 'replacement');
+    throw new Error('transaction fault');
+  } });
+  t.after(() => { try { store.closeArchives(); } finally { cleanup(); } });
+  await store.create(room());
+  try {
+    await assert.rejects(store.append(ROOM_ID, message(1)), /transaction fault.*sidecar changed/);
+  } finally { fs.renameSync(wal + '.old', wal); }
+  assert.deepEqual(await store.read(ROOM_ID), []);
+});
+
+test('daemon detects schema changes and refuses unsafe archive paths on reused connections', async t => {
+  const { stateDir, cleanup } = temporaryStore();
+  const store = new CoworkStore(stateDir, { archiveLimit: 2 });
+  t.after(() => { try { store.closeArchives(); } finally { cleanup(); } });
+  await store.create(room());
+  const path = join(stateDir, 'rooms', ROOM_ID, 'archive.sqlite3');
+  await store.append(ROOM_ID, message(1));
+  for (const file of [path, path + '-wal', path + '-shm']) {
+    const saved = file + '.old';
+    fs.renameSync(file, saved);
+    try {
+      writeFileSync(file, 'replacement');
+      await assert.rejects(store.read(ROOM_ID), /changed|replaced/);
+      assert.equal(readFileSync(file, 'utf8'), 'replacement');
+      unlinkSync(file);
+      symlinkSync(saved, file);
+      await assert.rejects(store.read(ROOM_ID), /symbolic|safe regular/);
+    } finally { fs.renameSync(saved, file); }
+  }
+  assert.equal((await store.read(ROOM_ID)).length, 1);
+  const db = new Database(path);
+  db.pragma('user_version = 99'); db.close();
+  await assert.rejects(store.read(ROOM_ID), /unsupported room archive schema version 99/);
+});
+
 test('SQLite reads preserve modes on existing files', async (t) => {
   const { stateDir, store, cleanup } = temporaryStore(); t.after(cleanup); await store.create(room());
   const path = join(stateDir, 'rooms', ROOM_ID, 'archive.sqlite3');

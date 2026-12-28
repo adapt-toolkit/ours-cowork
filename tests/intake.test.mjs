@@ -1,4 +1,4 @@
-import { fixtureAddress } from './fixtures/principal.mjs';
+import { ROOM_AGENT_ID, agentId, fixtureAddress } from './fixtures/principal.mjs';
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import test from 'node:test';
@@ -168,7 +168,7 @@ function room(overrides = {}) {
     room_id: ROOM_ID,
     room_name: 'Release room',
     identity_name: `cowork-room-${ROOM_ID}`,
-    identity_cid: '1'.repeat(64),
+    identity_cid: '1'.repeat(64), identity_agent_id: ROOM_AGENT_ID,
     mission: { goal: 'Ship', briefing: 'Read the mission.', briefing_version: 1 },
     role_briefings: {},
     rest_roles: [],
@@ -626,7 +626,7 @@ test('binary and notice replies resolve one file and use the earliest recipient 
   const bResult = initial.find(result => result.recipient_identity === fixtureAddress('bob'));
   const cResult = initial.find(result => result.recipient_identity === fixtureAddress('cara'));
   assert.equal(cResult.wire_id, undefined);
-  assert.equal(cResult.metadata_wire_id, fixtureAddress('notice-cara'));
+  assert.equal(cResult.metadata_wire_id, `notice-${fixtureAddress('cara')}`);
 
   const laterIntent = await f.store.append(ROOM_ID, {
     version: 1, kind: 'relay_intent', room_id: ROOM_ID, at: AT,
@@ -658,7 +658,7 @@ test('binary and notice replies resolve one file and use the earliest recipient 
     assert.deepEqual(calls.find(call => call.recipient === fixtureAddress('alice')).replyTo,
       { wire_id: 'wire-A-file-original' });
     assert.deepEqual(calls.find(call => call.recipient === fixtureAddress('cara')).replyTo,
-      { wire_id: fixtureAddress('notice-cara') });
+      { wire_id: `notice-${fixtureAddress('cara')}` });
   }
   records = await f.store.read(ROOM_ID);
   assert.deepEqual(byKind(records, 'message').map(message => message.source_reply_to.wire_id),
@@ -1801,7 +1801,7 @@ async function threadFixture({ solo = false, anonymous = false, deferRelay = fal
       creator_participant_id: creator.participant_id, members, idempotency_key: 'request-1', fingerprint: '0'.repeat(64) },
   });
   let serial = 0;
-  f.packet.nextSend = cid => ({ status: 'queued', wire_id: `copy-${cid[0]}-${++serial}` });
+  f.packet.nextSend = cid => ({ status: 'queued', wire_id: `copy-${cid[0].toUpperCase()}-${++serial}` });
   if (deferRelay) return { ...f, a, b, c, root };
   await f.pump.resumePending(ROOM_ID);
   const result = (await f.store.read(ROOM_ID)).find(r => r.kind === 'relay_result' && r.recipient_identity === b.identity);
@@ -2378,7 +2378,7 @@ for (const transport of ['text', 'file-metadata', 'file-body']) {
 
 test('delivery isolation reaches recipients beyond the journal batch, storage failure still stops sends', async () => {
   const f = fixture();
-  const recipients = Array.from({ length: 66 }, (_, i) => `recipient-${i}@${'B'.repeat(64)}`);
+  const recipients = Array.from({ length: 66 }, (_, i) => `${agentId(`recipient-${i}`)}@${'B'.repeat(64)}`);
   const source = { version: 1, kind: 'message', room_id: ROOM_ID, message_id: MESSAGE_IDS[0],
     at: AT, author: room().seats[0], category: 'chat', text: 'Batch delivery', recipient_identities: recipients };
   await f.store.append(ROOM_ID, source);

@@ -1,4 +1,4 @@
-import { fixtureAddress } from './fixtures/principal.mjs';
+import { ROOM_AGENT_ID, agentId, fixtureAddress } from './fixtures/principal.mjs';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -22,6 +22,7 @@ import { RpcDispatcher, TransportServer } from '../src/transports.ts';
 const ROOM_ID = '01jz6y7n8p9q0r1s2t3v4w5x6y';
 const IDENTITY = 'cowork:Room 01jz6y7n';
 const CID = 'AB'.repeat(32);
+const ADDRESS = `${ROOM_AGENT_ID}@${CID}`;
 const ALICE = fixtureAddress('alice', 'C1'.repeat(32));
 const BOB = fixtureAddress('bob', 'C2'.repeat(32));
 const CARA = fixtureAddress('cara', 'C3'.repeat(32));
@@ -34,7 +35,7 @@ function room() {
     room_id: ROOM_ID,
     room_name: 'Release room',
     identity_name: IDENTITY,
-    identity_cid: CID,
+    identity_cid: CID, identity_agent_id: ROOM_AGENT_ID,
     mission: { goal: 'Ship', briefing: 'Read the mission.', briefing_version: 1 },
     role_briefings: {},
     rest_roles: [],
@@ -59,7 +60,7 @@ class Client {
   unread = true;
   contacts = [ALICE, BOB, CARA].map((cid, index) => ({ name: ['Alice', 'Bob', 'Cara'][index], address: cid }));
   listed = {
-    seq: 1, msg_id: 7, from: { id: 'C1'.repeat(32), name: 'Alice', address: ALICE }, peer_identity: 'alice',
+    seq: 1, msg_id: 7, from: { id: 'C1'.repeat(32), name: 'Alice', address: ALICE }, peer_agent_id: agentId('alice'),
     occurred_at_ms: Date.parse('2026-08-15T08:00:00Z'), date: '2026-08-15T08:00:00+00:00',
     encryption: 'e2e', inbox_state: 'unread', status: 'unread', wire_id: MESSAGE_WIRE, reply_to: null,
   };
@@ -70,7 +71,7 @@ class Client {
       transport: 'double_ratchet', delivery_state: null, human_read_at_ms: null,
     };
   }
-  async chooseIdentity() { this.calls.push('chooseIdentity'); return { name: IDENTITY, principalCid: CID, switchedFrom: null }; }
+  async chooseIdentity() { this.calls.push('chooseIdentity'); return { id: ROOM_AGENT_ID, name: IDENTITY, principalCid: CID, address: ADDRESS, switchedFrom: null }; }
   async listContacts() { this.calls.push('listContacts'); return { contacts: structuredClone(this.contacts) }; }
   async listInvites() { this.calls.push('listInvites'); return []; }
   async listIncomingMessages() { this.calls.push('listIncomingMessages'); return this.unread ? [structuredClone(this.listed)] : []; }
@@ -83,7 +84,7 @@ class Client {
   }
   async listIncomingFiles() { this.calls.push('listIncomingFiles'); return []; }
   async sendMessage(input) {
-    this.calls.push(`sendMessage:${input.contact === BOB ? 'bob' : input.contact === CARA ? 'cara' : 'other'}`);
+    this.calls.push(`sendMessage:${input.address === BOB ? 'bob' : input.address === CARA ? 'cara' : 'other'}`);
     return { kind: 'sent', wireId: '55'.repeat(32) };
   }
   async releaseLease() { return { released: [IDENTITY], failed: 0 }; }
@@ -128,7 +129,7 @@ async function hosted(t, client, trace) {
     trackIdentity() { return () => {}; },
   };
   const registry = new PacketRegistry(host, dir, options);
-  await registry.restore(ROOM_ID, CID, IDENTITY);
+  await registry.restore(ROOM_ID, ADDRESS, IDENTITY);
   const service = new RoomService(store, registry, { now: () => '2026-08-15T09:00:00.000Z', ...options });
   return { store, registry, service };
 }
@@ -260,7 +261,7 @@ test('relay keeps the first failing recipient and its continued sibling as separ
   let thrown;
   const sendMessage = client.sendMessage.bind(client);
   client.sendMessage = async (input) => {
-    if (input.contact !== BOB) return sendMessage(input);
+    if (input.address !== BOB) return sendMessage(input);
     client.calls.push('sendMessage:bob');
     try { return await upstream.request(); } catch (error) { thrown = error; throw error; }
   };

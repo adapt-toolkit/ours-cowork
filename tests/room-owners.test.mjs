@@ -1,3 +1,4 @@
+import { ROOM_AGENT_ID } from './fixtures/principal.mjs';
 import assert from 'node:assert/strict';
 import * as nodeFs from 'node:fs';
 import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -11,6 +12,7 @@ import { RoomOwnerLedger } from '../src/room-owners.ts';
 const ROOM_ID = '01jz6y7n8p9q0r1s2t3v4w5x6y';
 const IDENTITY = 'cowork:Room 01jz6y7n';
 const CID = 'AB'.repeat(32);
+const ADDRESS = `${ROOM_AGENT_ID}@${CID}`;
 const DAEMON = '11111111-2222-4333-8444-555555555555';
 const OTHER_DAEMON = '99999999-2222-4333-8444-555555555555';
 
@@ -44,7 +46,8 @@ class FakeDaemon {
 
   client(owner) {
     return {
-      chooseIdentity: async ({ name, force }) => {
+      chooseIdentity: async ({ id, force }) => {
+        const name = IDENTITY; assert.equal(id, ROOM_AGENT_ID);
         assert.equal(force, false);
         if (this.failure) throw this.failure;
         if (this.retired.has(owner)) throw Object.assign(new Error('owner retired'), { code: 'BINDING_REASSIGNED' });
@@ -53,9 +56,9 @@ class FakeDaemon {
           throw Object.assign(new Error('currently bound to another live session'), { code: 'TX_FAILED' });
         }
         this.leases.set(name, owner);
-        return { name, principalCid: CID, switchedFrom: null };
+        return { id, name, principalCid: CID, address: ADDRESS, switchedFrom: null };
       },
-      createIdentity: async ({ name }) => { this.identities.add(name); this.leases.set(name, owner); return { info: { principalCid: CID } }; },
+      createIdentity: async ({ name }) => { this.identities.add(name); this.leases.set(name, owner); return { info: { id: ROOM_AGENT_ID, name, principalCid: CID, address: ADDRESS } }; },
       listContacts: async () => ({ contacts: [], origins: {} }),
       listInvites: async () => [],
       releaseLease: async () => {
@@ -107,7 +110,7 @@ test('a host lost without any terminal release reconnects as its recorded room o
   assert.equal(daemon.leases.get(IDENTITY), original);
 
   // The first registry is abandoned exactly like a killed process tree.
-  const packet = await registryFor(daemon, dir).restore(ROOM_ID, CID, IDENTITY);
+  const packet = await registryFor(daemon, dir).restore(ROOM_ID, ADDRESS, IDENTITY);
   assert.equal(packet.cid, CID);
   assert.deepEqual(daemon.attached, [original, original]);
   assert.equal(daemon.leases.get(IDENTITY), original);
@@ -121,7 +124,7 @@ test('orderly release retires the owner, and the next host mints a distinct one'
   await first.create(ROOM_ID, IDENTITY);
   await first.unhostAll();
   assert.equal(new RoomOwnerLedger(dir, DAEMON).recorded(ROOM_ID), undefined);
-  await registryFor(daemon, dir).restore(ROOM_ID, CID, IDENTITY);
+  await registryFor(daemon, dir).restore(ROOM_ID, ADDRESS, IDENTITY);
   assert.equal(daemon.attached.length, 2);
   assert.notEqual(daemon.attached[1], daemon.attached[0]);
 });
@@ -134,7 +137,7 @@ test('only typed terminal retirement of the recorded owner permits a replacement
   // A surviving supervisor delivered process-exit for the dead worker's owner.
   daemon.leases.delete(IDENTITY);
   daemon.retired.add(original);
-  await registryFor(daemon, dir).restore(ROOM_ID, CID, IDENTITY);
+  await registryFor(daemon, dir).restore(ROOM_ID, ADDRESS, IDENTITY);
   assert.equal(daemon.attached.length, 3);
   assert.equal(daemon.attached[1], original);
   assert.notEqual(daemon.attached[2], original);
@@ -148,7 +151,7 @@ test('a live competing owner is refused without takeover, release, or record los
   await first.create(ROOM_ID, IDENTITY);
   await first.unhostAll();
   daemon.leases.set(IDENTITY, 'competitor');
-  await assert.rejects(registryFor(daemon, dir).restore(ROOM_ID, CID, IDENTITY), /another live session/);
+  await assert.rejects(registryFor(daemon, dir).restore(ROOM_ID, ADDRESS, IDENTITY), /another live session/);
   assert.equal(daemon.leases.get(IDENTITY), 'competitor');
 
   // An ambiguous failure while reconnecting keeps both the lease and its record.
@@ -157,7 +160,7 @@ test('a live competing owner is refused without takeover, release, or record los
   await registryFor(second, dirTwo).create(ROOM_ID, IDENTITY);
   const [original] = second.attached;
   second.failure = Object.assign(new Error('fetch failed'), { code: 'ECONNRESET' });
-  await assert.rejects(registryFor(second, dirTwo).restore(ROOM_ID, CID, IDENTITY), /fetch failed/);
+  await assert.rejects(registryFor(second, dirTwo).restore(ROOM_ID, ADDRESS, IDENTITY), /fetch failed/);
   assert.equal(second.leases.get(IDENTITY), original);
   assert.equal(second.retired.size, 0);
   assert.equal(new RoomOwnerLedger(dirTwo, DAEMON).recorded(ROOM_ID), original);
@@ -169,7 +172,7 @@ test('an owner recorded for another daemon instance is never presented', async (
   const daemon = new FakeDaemon();
   await registryFor(daemon, dir, OTHER_DAEMON).create(ROOM_ID, IDENTITY);
   const [foreign] = daemon.attached;
-  await assert.rejects(registryFor(daemon, dir).restore(ROOM_ID, CID, IDENTITY), /another live session/);
+  await assert.rejects(registryFor(daemon, dir).restore(ROOM_ID, ADDRESS, IDENTITY), /another live session/);
   assert(!daemon.attached.slice(1).includes(foreign));
 });
 
@@ -184,7 +187,7 @@ test('an unacknowledged terminal release keeps the owner record for the next hos
     await assert.rejects(registry.unhostAll(), /failed to release room SDK leases/);
     assert.equal(new RoomOwnerLedger(dir, DAEMON).recorded(ROOM_ID), original);
     daemon.releaseFailure = undefined;
-    await registryFor(daemon, dir).restore(ROOM_ID, CID, IDENTITY);
+    await registryFor(daemon, dir).restore(ROOM_ID, ADDRESS, IDENTITY);
     assert.deepEqual(daemon.attached, [original, original], 'the still-leased owner reconnects');
   }
 });
@@ -202,7 +205,7 @@ test('a corrupt or unsafe owner record fails the restore closed before any attac
     await registryFor(daemon, dir).create(ROOM_ID, IDENTITY);
     const [original] = daemon.attached;
     corrupt(join(dir, 'room-owners', `${ROOM_ID}.json`));
-    await assert.rejects(registryFor(daemon, dir).restore(ROOM_ID, CID, IDENTITY));
+    await assert.rejects(registryFor(daemon, dir).restore(ROOM_ID, ADDRESS, IDENTITY));
     assert.deepEqual(daemon.attached, [original], 'no client may attach on an untrusted record');
     assert.equal(daemon.leases.get(IDENTITY), original);
     assert.equal(daemon.retired.size, 0);

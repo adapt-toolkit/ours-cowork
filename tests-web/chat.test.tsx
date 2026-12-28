@@ -1,4 +1,4 @@
-import { fixtureAddress } from '../tests/fixtures/principal.mjs';
+import { ROOM_AGENT_ID, fixtureAddress } from '../tests/fixtures/principal.mjs';
 import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import React from 'react';
@@ -17,7 +17,7 @@ const MESSAGE_ID = '01jz6y7n8p9q0r1s2t3v4w5x72';
 function room(roomId = ROOM_ONE): RoomDto {
   const label = roomId === ROOM_ONE ? 'room-1' : 'room-2';
   return {
-    version: 1, room_id: roomId, room_name: label, identity_name: `cowork-${label}`, identity_cid: 'B'.repeat(64),
+    version: 1, room_id: roomId, room_name: label, identity_name: `cowork-${label}`, identity_cid: 'B'.repeat(64), identity_agent_id: ROOM_AGENT_ID,
     mission: { goal: `Goal ${label}`, briefing: `Briefing ${label}` }, state: 'active',
     invites: [], seats: [], created_at: AT,
   };

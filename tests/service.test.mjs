@@ -1,4 +1,4 @@
-import { fixtureAddress } from './fixtures/principal.mjs';
+import { ROOM_AGENT_ID, agentId, fixtureAddress } from './fixtures/principal.mjs';
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import test from 'node:test';
@@ -133,7 +133,7 @@ class FakePacket {
   };
   runtimeCommands;
 
-  constructor(name, cid) { this.name = name; this.cid = cid; }
+  constructor(name, cid) { this.name = name; this.cid = cid; this.agentId = ROOM_AGENT_ID; this.address = `${ROOM_AGENT_ID}@${cid}`; }
 
   async mintInvite(mode) {
     this.mintCalls.push(mode);
@@ -218,8 +218,8 @@ class FakeRegistry {
     return packet;
   }
 
-  async restore(roomId, expectedCid, identityName, bio) {
-    this.restoreCalls.push({ roomId, expectedCid, identityName, bio });
+  async restore(roomId, expectedAddress, identityName, bio) {
+    this.restoreCalls.push({ roomId, expectedAddress, identityName, bio });
     const invalid = sdkIdentityNameError(identityName);
     if (invalid !== undefined) throw new OursError('NAME_INVALID', invalid);
     if (!isStandardRoomIdentityName(roomId, identityName)) throw new LegacyCoworkStateError(roomId);
@@ -258,7 +258,7 @@ async function create(f) {
 test('create validates caller input first and provisions exactly one SDK room identity', async () => {
   const f = fixture();
   await assert.rejects(
-    f.service.createRoom({ goal: 'Ship', briefing: 'Brief', identity_cid: 'forged' }),
+    f.service.createRoom({ goal: 'Ship', briefing: 'Brief', identity_cid: 'forged', identity_agent_id: ROOM_AGENT_ID }),
     /unrecognized|invalid/i,
   );
   await assert.rejects(
@@ -540,7 +540,7 @@ test('restart restores the exact persisted room identity name', async () => {
     assert.equal(restored.identity_cid, created.identity_cid);
     assert.deepEqual(f.registry.restoreCalls.at(-1), {
       roomId: created.room_id,
-      expectedCid: created.identity_cid,
+      expectedAddress: `${created.identity_agent_id}@${created.identity_cid}`,
       identityName: created.identity_name,
       bio: undefined,
     });
@@ -552,7 +552,7 @@ test('explicit identity rebind handles hosted and startup-degraded rooms without
   const createCount = f.registry.createCalls.length;
   const hosted = await f.service.rebindIdentity(ROOM_ID);
   assert.deepEqual(hosted, {
-    room_id: ROOM_ID, identity_name: created.identity_name, identity_cid: created.identity_cid,
+    room_id: ROOM_ID, identity_name: created.identity_name, identity_cid: created.identity_cid, identity_agent_id: created.identity_agent_id,
     status: 'rebound', fanout: 'resumed',
   });
   assert.equal(f.registry.packets.get(ROOM_ID).rebindCalls, 1);
@@ -562,7 +562,7 @@ test('explicit identity rebind handles hosted and startup-degraded rooms without
   const degraded = await f.service.rebindIdentity(ROOM_ID);
   assert.equal(degraded.status, 'rebound');
   assert.equal(f.registry.createCalls.length, createCount, 'established recovery must never create');
-  assert.equal(f.registry.restoreCalls.at(-1).expectedCid, created.identity_cid);
+  assert.equal(f.registry.restoreCalls.at(-1).expectedAddress, `${created.identity_agent_id}@${created.identity_cid}`);
 });
 
 test('explicit identity rebind safely completes an empty-CID packet-pending sentinel', async () => {
@@ -629,7 +629,7 @@ test('recovery never rewrites unsupported empty-CID legacy identity formats', as
         membership_epoch: 0, invites: [], seats: [], created_at: TIMES[0],
       }))),
       identity_name: identityName,
-      identity_cid: '',
+      identity_cid: '', identity_agent_id: '',
       state: 'provisioning',
       status: 'packet_pending',
     });
@@ -677,7 +677,7 @@ test('empty-CID rebind collision fails closed and close gives intentional recove
   const pending = await f.store.load(ROOM_ID);
   f.registry.failCreate = new Error('shared daemon already contains unproven room identity');
 
-  await assert.rejects(f.service.rebindIdentity(ROOM_ID), /will not adopt.*durably recorded CID/i);
+  await assert.rejects(f.service.rebindIdentity(ROOM_ID), /will not adopt.*durably recorded address/i);
   assert.deepEqual(await f.store.load(ROOM_ID), pending);
   assert.deepEqual(f.registry.restoreCalls, []);
   assert.equal(f.registry.createCalls.length, 2, 'recovery makes one create attempt and never duplicates it');
@@ -794,7 +794,7 @@ test('recoverRoom never creates over an established CID when restore fails', asy
     await assert.rejects(f.service.recoverRoom(ROOM_ID), new RegExp(`${state} restore failure`));
     assert.deepEqual(f.registry.restoreCalls, [{
       roomId: ROOM_ID,
-      expectedCid: established.identity_cid,
+      expectedAddress: `${established.identity_agent_id}@${established.identity_cid}`,
       identityName: established.identity_name,
       bio: undefined,
     }]);
@@ -820,7 +820,7 @@ test('recoverRoom surfaces legacy SDK-state refusal without rename or reprovisio
   await assert.rejects(f.service.recoverRoom(ROOM_ID), /pre-1\.0.*recreate.*re-invite/i);
   assert.deepEqual(f.registry.restoreCalls, [{
     roomId: ROOM_ID,
-    expectedCid: legacy.identity_cid,
+    expectedAddress: `${legacy.identity_agent_id}@${legacy.identity_cid}`,
     identityName: legacy.identity_name,
     bio: undefined,
   }]);
@@ -828,7 +828,7 @@ test('recoverRoom surfaces legacy SDK-state refusal without rename or reprovisio
   assert.deepEqual(await f.store.load(ROOM_ID), legacy);
 });
 
-test('recoverRoom rejects a restored CID mismatch without changing established metadata', async () => {
+test('recoverRoom rejects a restored address mismatch without changing established metadata', async () => {
   for (const state of ['active', 'closing', 'provisioning']) {
     const f = fixture();
     await create(f);
@@ -842,10 +842,10 @@ test('recoverRoom rejects a restored CID mismatch without changing established m
     f.registry.packets.clear();
     f.registry.restoreResult = new FakePacket(`cowork-room-${ROOM_ID}`, `cid-wrong-${state}`);
     const createCount = f.registry.createCalls.length;
-    await assert.rejects(f.service.recoverRoom(ROOM_ID), /CID mismatch/i);
+    await assert.rejects(f.service.recoverRoom(ROOM_ID), /address mismatch/i);
     assert.deepEqual(f.registry.restoreCalls, [{
       roomId: ROOM_ID,
-      expectedCid: established.identity_cid,
+      expectedAddress: `${established.identity_agent_id}@${established.identity_cid}`,
       identityName: established.identity_name,
       bio: undefined,
     }]);
@@ -1622,7 +1622,7 @@ test('runtime membership commands authorize by trusted CID, redact the roster, a
   const alice = roomBefore.seats.find((seat) => seat.identity === ALICE_CID);
   const bob = roomBefore.seats.find((seat) => seat.identity === BOB_CID);
   const aliceContext = Object.freeze({
-    sender_cid: CALLER_PRINCIPAL_CID, sender_identity: 'alice',
+    sender_cid: CALLER_PRINCIPAL_CID, sender_agent_id: agentId('alice'),
     sender_name: 'Bob (spoofed)',
     request_wire_id: 'wire-remove-alice-1',
   });
@@ -1635,7 +1635,7 @@ test('runtime membership commands authorize by trusted CID, redact the roster, a
   }), /not an active room identity/);
   await assert.rejects(f.service.grantRuntimeCommand(ROOM_ID, {
     caller_cid: 'Alice', command: 'list-members',
-  }), /must be an identity address/);
+  }), /must be an address <agentId>@<principalCid>/);
   assert.deepEqual(await f.service.grantRuntimeCommand(ROOM_ID, {
     caller_cid: ALICE_CID.toLowerCase(), command: 'list-members',
   }), [{ caller_cid: ALICE_CID, command: 'list-members' }]);
@@ -1658,7 +1658,7 @@ test('runtime membership commands authorize by trusted CID, redact the roster, a
     assert.equal(serialized.includes(secret), false, `list result leaked ${secret}`);
   }
   assert.deepEqual(await packet.runtimeCommands.listMembers({}, {
-    sender_cid: CALLER_PRINCIPAL_CID, sender_identity: 'outsider', sender_name: 'Alice', request_wire_id: 'wire-list-outsider',
+    sender_cid: CALLER_PRINCIPAL_CID, sender_agent_id: agentId('outsider'), sender_name: 'Alice', request_wire_id: 'wire-list-outsider',
   }), { ok: false, error: 'unauthorized' });
 
   const baseRequest = {
@@ -1670,7 +1670,7 @@ test('runtime membership commands authorize by trusted CID, redact the roster, a
     ok: false, error: 'invalid_request',
   });
   assert.deepEqual(await packet.runtimeCommands.removeMember(baseRequest, {
-    sender_cid: CALLER_PRINCIPAL_CID, sender_identity: 'outsider', sender_name: 'Alice', request_wire_id: 'wire-remove-outsider',
+    sender_cid: CALLER_PRINCIPAL_CID, sender_agent_id: agentId('outsider'), sender_name: 'Alice', request_wire_id: 'wire-remove-outsider',
   }), { ok: false, error: 'unauthorized' });
   assert.equal(membershipRecords(await f.store.read(ROOM_ID)).intents.length, 0);
   assert.deepEqual(await packet.runtimeCommands.removeMember(baseRequest, aliceContext), {
@@ -1772,7 +1772,7 @@ test('role command policy follows authenticated invite membership without trusti
   await admit(f, configured.invite, ALICE_CID, 'Ordinary-looking display name');
   const packet = f.registry.get(ROOM_ID);
   const context = {
-    sender_cid: CALLER_PRINCIPAL_CID, sender_identity: 'alice',
+    sender_cid: CALLER_PRINCIPAL_CID, sender_agent_id: agentId('alice'),
     sender_name: 'forged display Owner',
     request_wire_id: 'wire-role-policy',
   };
@@ -1780,7 +1780,7 @@ test('role command policy follows authenticated invite membership without trusti
   assert.equal(listed.ok, true);
 
   assert.deepEqual(await packet.runtimeCommands.listMembers({}, {
-    sender_cid: CALLER_PRINCIPAL_CID, sender_identity: 'outsider', sender_name: 'Configurable owner role', request_wire_id: 'wire-forged-role',
+    sender_cid: CALLER_PRINCIPAL_CID, sender_agent_id: agentId('outsider'), sender_name: 'Configurable owner role', request_wire_id: 'wire-forged-role',
   }), { ok: false, error: 'unauthorized' }, 'message metadata cannot forge stored membership');
 
   await f.service.grantRuntimeCommand(ROOM_ID, {
@@ -1812,7 +1812,7 @@ test('an unconfigured Owner-looking role and display label receive no command au
   });
   await admit(f, invite.invite, ALICE_CID, 'Owner');
   assert.deepEqual(await f.registry.get(ROOM_ID).runtimeCommands.listMembers({}, {
-    sender_cid: CALLER_PRINCIPAL_CID, sender_identity: 'alice', sender_name: 'Owner', request_wire_id: 'wire-unconfigured-owner-label',
+    sender_cid: CALLER_PRINCIPAL_CID, sender_agent_id: agentId('alice'), sender_name: 'Owner', request_wire_id: 'wire-unconfigured-owner-label',
   }), { ok: false, error: 'unauthorized' });
 });
 
@@ -1828,7 +1828,7 @@ test('external admission inherits durable role commands only after the exact aut
     role: 'Fleet configured owner', invite: secret, expected_cid: ALICE_CID,
   });
   const packet = f.registry.get(ROOM_ID);
-  const context = { sender_cid: CALLER_PRINCIPAL_CID, sender_identity: 'alice', sender_name: 'anything', request_wire_id: 'wire-pending' };
+  const context = { sender_cid: CALLER_PRINCIPAL_CID, sender_agent_id: agentId('alice'), sender_name: 'anything', request_wire_id: 'wire-pending' };
   assert.deepEqual(await packet.runtimeCommands.listMembers({}, context), {
     ok: false, error: 'room_unavailable',
   });
@@ -2083,7 +2083,7 @@ test('direct removal accepts only an exact-target SDK contact miss as completion
   };
   await assert.rejects(
     unrelated.service.removeParticipant(ROOM_ID, { participant: fixtureAddress('alice') }),
-    /someone-else@/,
+    new RegExp(agentId('someone-else')),
   );
   assert.equal((await unrelated.service.showRoom(ROOM_ID)).seats.find((seat) =>
     seat.identity === fixtureAddress('alice')).state, 'active');
@@ -2302,7 +2302,7 @@ async function sharedCommandFixture(options = {}) {
   return f;
 }
 
-const sharedContext = Object.freeze({ sender_cid: CALLER_PRINCIPAL_CID, sender_identity: 'alice', sender_name: 'Untrusted label', request_wire_id: 'request' });
+const sharedContext = Object.freeze({ sender_cid: CALLER_PRINCIPAL_CID, sender_agent_id: agentId('alice'), sender_name: 'Untrusted label', request_wire_id: 'request' });
 
 function threadRoots(records) {
   return records.filter((record) => record.kind === 'message' && record.thread_root !== undefined);
@@ -2575,7 +2575,7 @@ test('every shared command refuses ungranted, spoofed, cross-room and removed ca
     assert.deepEqual(await call(name, {}, sharedContext), { ok: false, error: 'unauthorized' }, name);
     await f.service.grantRuntimeCommand(ROOM_ID, { caller_cid: ALICE_CID, command: name });
     assert.deepEqual(await call(name, { room_id: ROOM_ID }, sharedContext), { ok: false, error: 'invalid_request' }, name);
-    assert.deepEqual(await call(name, {}, { ...sharedContext, sender_cid: CALLER_PRINCIPAL_CID, sender_identity: 'outsider' }), { ok: false, error: 'unauthorized' }, name);
+    assert.deepEqual(await call(name, {}, { ...sharedContext, sender_cid: CALLER_PRINCIPAL_CID, sender_agent_id: agentId('outsider') }), { ok: false, error: 'unauthorized' }, name);
   }
   await f.service.removeParticipant(ROOM_ID, { participant: ALICE_CID });
   for (const name of SHARED_ROOM_COMMANDS) {
@@ -2888,7 +2888,7 @@ test('wildcard grant requests cannot bootstrap authority through participant dis
   await f.service.grantRuntimeCommand(ROOM_ID, { caller_cid: ALICE_CID, command: 'room.show' });
   const before = await f.service.showRoom(ROOM_ID);
   for (const command of ['*', 'room.*']) {
-    for (const context of [sharedContext, { ...sharedContext, sender_cid: CALLER_PRINCIPAL_CID, sender_identity: 'outsider', sender_name: 'Owner' }]) {
+    for (const context of [sharedContext, { ...sharedContext, sender_cid: CALLER_PRINCIPAL_CID, sender_agent_id: agentId('outsider'), sender_name: 'Owner' }]) {
       assert.deepEqual(await call('room.command.grant', { caller_cid: ALICE_CID, command }, context), {
         ok: false, error: 'unauthorized',
       });
@@ -2914,11 +2914,11 @@ test('wildcard namespace grants delegate shared commands without granting unrela
   const participants = (await f.store.load(ROOM_ID)).seats.map(s => s.participant_id);
   const thread = { topic: 'Wildcard', participant_ids: participants, idempotency_key: 'wildcard' };
   assert.deepEqual(await commands.startThread(thread, sharedContext), { ok: false, error: 'unauthorized' });
-  assert.deepEqual(await commands.sharedCommand('room.show', {}, { ...sharedContext, sender_cid: CALLER_PRINCIPAL_CID, sender_identity: 'outsider' }), { ok: false, error: 'unauthorized' });
+  assert.deepEqual(await commands.sharedCommand('room.show', {}, { ...sharedContext, sender_cid: CALLER_PRINCIPAL_CID, sender_agent_id: agentId('outsider') }), { ok: false, error: 'unauthorized' });
   assert.deepEqual(await commands.sharedCommand('room.show', { room_id: ROOM_ID }, sharedContext), { ok: false, error: 'invalid_request' });
   assert.deepEqual(await commands.sharedCommand('room.*', {}, sharedContext), { ok: false, error: 'invalid_request' });
   assert.equal((await commands.sharedCommand('room.command.grant', { caller_cid: BOB_CID, command: '*' }, sharedContext)).ok, true);
-  const bob = { ...sharedContext, sender_cid: CALLER_PRINCIPAL_CID, sender_identity: 'bob' };
+  const bob = { ...sharedContext, sender_cid: CALLER_PRINCIPAL_CID, sender_agent_id: agentId('bob') };
   assert.equal((await commands.listMembers({}, bob)).ok, true);
   assert.equal((await commands.startThread(thread, bob)).ok, true);
   await f.service.removeParticipant(ROOM_ID, { participant: BOB_CID });
@@ -2992,7 +2992,7 @@ test('wildcard CID and role grants survive disk restart and still enforce lifecy
   assert.equal((await commands.sharedCommand('room.show', {}, sharedContext)).ok, true);
   const consumer = commands.consumerCommands[0].handler;
   assert.deepEqual(await consumer({ id: 1 }, sharedContext), { ok: false, error: 'consumer_handler_unavailable' });
-  const bob = { ...sharedContext, sender_cid: CALLER_PRINCIPAL_CID, sender_identity: 'bob' };
+  const bob = { ...sharedContext, sender_cid: CALLER_PRINCIPAL_CID, sender_agent_id: agentId('bob') };
   assert.deepEqual(await consumer({ id: 1 }, bob), { ok: false, error: 'consumer_handler_unavailable' });
   await restored.removeParticipant(ROOM_ID, { participant: BOB_CID });
   assert.deepEqual(await consumer({ id: 1 }, bob), { ok: false, error: 'unauthorized' });
@@ -3184,8 +3184,8 @@ test('owner admission gives each same-Principal identity a distinct seat and com
   await f.service.grantRuntimeCommand(ROOM_ID, { caller_cid: alice, command: 'list-members' });
   const commands = packet.runtimeCommands;
   const commandContext = { sender_cid: room.identity_cid, sender_name: 'Same label', request_wire_id: 'test' };
-  const authorized = await commands.listMembers({}, { ...commandContext, sender_identity: 'alice' });
-  const unauthorized = await commands.listMembers({}, { ...commandContext, sender_identity: 'bob' });
+  const authorized = await commands.listMembers({}, { ...commandContext, sender_agent_id: agentId('alice') });
+  const unauthorized = await commands.listMembers({}, { ...commandContext, sender_agent_id: agentId('bob') });
   assert.equal(authorized.ok, true);
   assert.deepEqual(unauthorized, { ok: false, error: 'unauthorized' });
   const authored = await f.service.postMessage(ROOM_ID, { text: 'Principal address check' });

@@ -29,8 +29,9 @@ const daemonBuild = await esbuild({
   metafile: true,
 });
 const daemonImports = Object.values(daemonBuild.metafile.outputs).flatMap((output) => output.imports);
+// `/agents` only formats and checks addresses and loads nothing else of the SDK.
 const eagerSdkImport = daemonImports.find(({ path, kind }) =>
-  path.startsWith('@ours.network/sdk') && kind !== 'dynamic-import');
+  path.startsWith('@ours.network/sdk') && path !== '@ours.network/sdk/agents' && kind !== 'dynamic-import');
 if (eagerSdkImport) {
   throw new Error(`daemon supervisor eagerly imports SDK runtime: ${eagerSdkImport.path}`);
 }

@@ -1,4 +1,5 @@
 // Real committed store/service → management HTTP resource transport → shipped UI.
+import { ROOM_AGENT_ID } from './fixtures/principal.mjs';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -11,7 +12,7 @@ import { createServiceRoutes, RpcDispatcher, TransportServer } from '../src/tran
 import { createStaticWebHandler, loadWebAssets } from '../src/web.ts';
 import { chromium } from 'playwright-core';
 const ID='01jz6y7n8p9q0r1s2t3v4w5x6y';
-const room={version:2,room_id:ID,room_name:'Live committed room',identity_name:`cowork-room-${ID}`,identity_cid:'cid',mission:{goal:'Goal',briefing:'Brief',briefing_version:1},role_briefings:{},rest_roles:[],command_grants:[],role_command_grants:[],anonymous:false,quiet_membership:false,membership_epoch:0,state:'provisioning',invites:[],seats:[],created_at:'2026-08-02T10:11:12.345Z'};
+const room={version:2,room_id:ID,room_name:'Live committed room',identity_name:`cowork-room-${ID}`,identity_cid: 'cid', identity_agent_id: ROOM_AGENT_ID,mission:{goal:'Goal',briefing:'Brief',briefing_version:1},role_briefings:{},rest_roles:[],command_grants:[],role_command_grants:[],anonymous:false,quiet_membership:false,membership_epoch:0,state:'provisioning',invites:[],seats:[],created_at:'2026-08-02T10:11:12.345Z'};
 
 test('committed separate-writer room, participant and loaded history changes render without event or periodic reads', {timeout:120000,skip:process.env.FULL_RESOURCE_QUALIFY!=='1'}, async t=>{
  const dir=mkdtempSync(join(tmpdir(),'cw-'));

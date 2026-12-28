@@ -1,4 +1,4 @@
-import { fixtureAddress } from '../tests/fixtures/principal.mjs';
+import { ROOM_AGENT_ID, fixtureAddress } from '../tests/fixtures/principal.mjs';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -101,7 +101,7 @@ function room(overrides: Partial<RoomDto> = {}): RoomDto {
     room_id: ROOM_ID,
     room_name: 'Operations',
     identity_name: 'cowork-room-operations',
-    identity_cid: '1'.repeat(64),
+    identity_cid: '1'.repeat(64), identity_agent_id: ROOM_AGENT_ID,
     mission: { goal: 'Ship it', briefing: 'Build carefully' },
     state: 'active',
     invites: [],
@@ -117,7 +117,7 @@ describe('room DTO guards', () => {
       version: 2,
       room_id: ROOM_ID,
       identity_name: `cowork-room-${ROOM_ID}`,
-      identity_cid: '1'.repeat(64),
+      identity_cid: '1'.repeat(64), identity_agent_id: ROOM_AGENT_ID,
       mission: { goal: 'Ship it', briefing: 'Build carefully', briefing_version: 1 },
       role_briefings: { reviewer: { text: 'Review carefully', version: 2, updated_at: AT } },
       anonymous: false,
@@ -448,35 +448,35 @@ describe('room DTO guards', () => {
         { ...source, invite_id: 'cycle-a', state: 'revoked', recovery_of: 'cycle-b', recovery_confirmed: true },
         { ...source, invite_id: 'cycle-b', state: 'revoked', recovery_of: 'cycle-a', recovery_confirmed: true },
       ] },
-      room({ identity_cid: '', status: 'packet_pending', identity_name: 'wrong' }),
-      room({ identity_cid: '', status: 'packet_pending', invites: [invite()] }),
+      room({ identity_cid: '', identity_agent_id: '', status: 'packet_pending', identity_name: 'wrong' }),
+      room({ identity_cid: '', identity_agent_id: '', status: 'packet_pending', invites: [invite()] }),
       room({ status: 'packet_pending' }),
     ];
     for (const descriptor of invalid) expect(isRoomDto(descriptor)).toBe(false);
 
     expect(isRoomDto(room({
-      identity_cid: '', identity_name: `cowork-room-${ROOM_ID}`, status: 'packet_pending', state: 'provisioning',
+      identity_cid: '', identity_agent_id: '', identity_name: `cowork-room-${ROOM_ID}`, status: 'packet_pending', state: 'provisioning',
     }))).toBe(false);
     expect(isRoomDto(room({
-      identity_cid: '', identity_name: 'cowork:Operations', status: 'packet_pending', state: 'provisioning',
+      identity_cid: '', identity_agent_id: '', identity_name: 'cowork:Operations', status: 'packet_pending', state: 'provisioning',
     }))).toBe(true);
     const longName = '🤖'.repeat(64);
     expect(isRoomDto(room({
       room_name: longName,
-      identity_cid: '', identity_name: `cowork:${'🤖'.repeat(57)}`, status: 'packet_pending', state: 'provisioning',
+      identity_cid: '', identity_agent_id: '', identity_name: `cowork:${'🤖'.repeat(57)}`, status: 'packet_pending', state: 'provisioning',
     }))).toBe(true);
     expect(isRoomDto(room({
       room_name: longName,
-      identity_cid: '', identity_name: `cowork:${longName}`, status: 'packet_pending', state: 'provisioning',
+      identity_cid: '', identity_agent_id: '', identity_name: `cowork:${longName}`, status: 'packet_pending', state: 'provisioning',
     }))).toBe(false);
     expect(isRoomDto(room({
-      identity_cid: '', identity_name: `ours-cowork-${ROOM_ID}`, status: 'packet_pending', state: 'provisioning',
+      identity_cid: '', identity_agent_id: '', identity_name: `ours-cowork-${ROOM_ID}`, status: 'packet_pending', state: 'provisioning',
     }))).toBe(false);
     expect(isRoomDto(room({
-      identity_cid: '', identity_name: `ours-cowork-operations-${ROOM_ID}`, status: 'packet_pending', state: 'provisioning',
+      identity_cid: '', identity_agent_id: '', identity_name: `ours-cowork-operations-${ROOM_ID}`, status: 'packet_pending', state: 'provisioning',
     }))).toBe(false);
     expect(isRoomDto(room({
-      identity_cid: '', identity_name: `ours-cowork-Bad_Slug-${ROOM_ID}`, status: 'packet_pending', state: 'provisioning',
+      identity_cid: '', identity_agent_id: '', identity_name: `ours-cowork-Bad_Slug-${ROOM_ID}`, status: 'packet_pending', state: 'provisioning',
     }))).toBe(false);
   });
 });

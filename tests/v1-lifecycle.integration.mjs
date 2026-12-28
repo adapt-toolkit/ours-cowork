@@ -37,7 +37,7 @@ const selection = {endpoint, expectedInstanceId: daemonId, credentialPath, sessi
 async function attach() { return attachOursClient({...selection, leaseToken: randomUUID()}); }
 const defaults = (name, type = 'agent') => ({name, type, bio: 'Local cowork V1 fixture'});
 const bindings = () => JSON.parse(readFileSync(join(daemonState, 'bindings.json'), 'utf8'));
-const owner = name => bindings().externalLeases.find(lease => lease.identity === name)?.token;
+const owner = id => bindings().externalLeases.find(lease => lease.agentId === id)?.token;
 async function cli(args) {
   const body = JSON.parse(await command([CLI, '--json', ...args], coworkEnv, ROOT));
   assert.equal(body.ok, true, JSON.stringify(body));
@@ -59,7 +59,7 @@ async function makePeer(name) {
   return {client, address: created.info.address};
 }
 async function exchange(peer, room, text) {
-  await peer.client.sendMessage({contact: `${room.identity_name}@${room.identity_cid}`, text});
+  await peer.client.sendMessage({address: `${room.identity_agent_id}@${room.identity_cid}`, text});
   await waitFor(async () => (await cli(['room', 'history', room.room_id, '--after', '0', '--limit', '1000']))
     .some(row => row.kind === 'message' && row.text === text), 'actual local participant message archive', 45000);
 }
@@ -90,9 +90,9 @@ try {
   for (const name of ['First V1 room', 'Second V1 room']) rooms.push(await cli([
     'room', 'create', '--name', name, '--goal', 'Verify V1 lifecycle', '--briefing', 'Local fixture only',
   ]));
-  const owners = rooms.map(room => owner(room.identity_name));
+  const owners = rooms.map(room => owner(room.identity_agent_id));
   assert(owners.every(Boolean)); assert.notEqual(owners[0], owners[1]);
-  assert.deepEqual(rooms.map(room => (bindings().externalLeases.find(x => x.identity === room.identity_name)).sessionMode), ['external', 'external']);
+  assert.deepEqual(rooms.map(room => (bindings().externalLeases.find(x => x.agentId === room.identity_agent_id)).sessionMode), ['external', 'external']);
   stage('built cowork CLI hosts two rooms with distinct external owner IDs');
 
   const admitted = await cli(['room', 'admit-local', rooms[0].room_id, peer.address, '--role', 'reviewer']);
@@ -107,14 +107,14 @@ try {
   await startDaemon();
   await waitFor(async () => (await observer.version({startup: true})).startup.phase === 'ready', 'restarted daemon ready', 60000);
   assert.notEqual((await observer.version({startup: true})).startup.bootId, beforeBoot);
-  assert.deepEqual(rooms.map(room => owner(room.identity_name)), owners);
+  assert.deepEqual(rooms.map(room => owner(room.identity_agent_id)), owners);
   for (const room of rooms) {
     assert.equal((await cli(['room', 'show', room.room_id])).identity_cid, room.identity_cid);
     await cli(['room', 'invite', room.room_id, '--mode', 'public', '--role', 'reviewer', '--min-accepts', '1']);
   }
   await sleep(1500); // Existing local broker reconnection, not a mutation retry.
   await exchange(peer, rooms[0], 'after daemon restart');
-  assert.deepEqual(rooms.map(room => owner(room.identity_name)), owners);
+  assert.deepEqual(rooms.map(room => owner(room.identity_agent_id)), owners);
   assert.equal((await sibling.currentIdentity()).address, siblingAddress);
   stage('actual daemon restart retains live cowork owner IDs/CIDs and message behavior');
 
@@ -123,16 +123,16 @@ try {
   assert(readFileSync(credentialPath, "utf8").trim() !== oldToken, "Current token was replaced");
   assert.equal((await fetch(endpoint + '/version', {headers: {'x-ours-api-token': oldToken}})).status, 401);
   await cli(['room', 'invite', rooms[1].room_id, '--mode', 'public', '--role', 'reviewer', '--min-accepts', '1']);
-  assert.deepEqual(rooms.map(room => owner(room.identity_name)), owners);
+  assert.deepEqual(rooms.map(room => owner(room.identity_agent_id)), owners);
   stage('official common-token update preserves live cowork current-file access and owner IDs');
 
   await cli(['stop']); coworkStarted = false;
   await waitFor(() => !existsSync(join(state, 'cowork', 'daemon.lock')), 'cowork completed graceful shutdown');
   assert(owners.every(token => bindings().retired.includes(token)));
-  assert(rooms.every(room => !owner(room.identity_name)));
+  assert(rooms.every(room => !owner(room.identity_agent_id)));
   assert.equal((await sibling.currentIdentity()).address, siblingAddress);
-  assert((await identityRows()).some(row => row.name === 'CoworkV1Observer' && `${row.name}@${row.principalCid}` === observerAddress));
-  assert(rooms.every(room => (bindings().externalLeases ?? []).every(lease => lease.identity !== room.identity_name)));
+  assert((await identityRows()).some(row => row.name === 'CoworkV1Observer' && `${row.id}@${row.principalCid}` === observerAddress));
+  assert(rooms.every(room => (bindings().externalLeases ?? []).every(lease => lease.agentId !== room.identity_agent_id)));
   stage('awaited cowork stop retires exact room owners and preserves permanent/sibling identities');
 
   const coworkState = join(state, 'cowork');
@@ -175,16 +175,16 @@ try {
 
   // This existing packet constructor gets a genuinely unbound fresh public client.
   // A retired owner is tested only as an unrecoverable refusal afterward.
-  const packetOutput = await command(['--import', 'tsx', join(ROOT, 'tests/fixtures/v1-packet.mjs'), rooms[0].identity_name, rooms[0].identity_cid], coworkEnv, ROOT);
+  const packetOutput = await command(['--import', 'tsx', join(ROOT, 'tests/fixtures/v1-packet.mjs'), rooms[0].identity_name, rooms[0].identity_agent_id, rooms[0].identity_cid], coworkEnv, ROOT);
   process.stdout.write(packetOutput);
 
   await cli(['start']); coworkStarted = true;
   for (let i = 0; i < rooms.length; i++) {
     const room = await cli(['room', 'show', rooms[i].room_id]);
     assert.equal(room.identity_cid, rooms[i].identity_cid);
-    assert(owner(room.identity_name)); assert.notEqual(owner(room.identity_name), owners[i]);
+    assert(owner(room.identity_agent_id)); assert.notEqual(owner(room.identity_agent_id), owners[i]);
   }
-  assert.notEqual(owner(rooms[0].identity_name), owner(rooms[1].identity_name));
+  assert.notEqual(owner(rooms[0].identity_agent_id), owner(rooms[1].identity_agent_id));
   const liveLock = readFileSync(join(coworkState, 'daemon.lock'), 'utf8');
   await assert.rejects(cli(['prepare-backup']), /invalid_state/);
   assert.equal(readFileSync(join(coworkState, 'daemon.lock'), 'utf8'), liveLock);

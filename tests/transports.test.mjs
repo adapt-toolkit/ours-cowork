@@ -1,4 +1,4 @@
-import { fixtureAddress } from './fixtures/principal.mjs';
+import { agentId, fixtureAddress } from './fixtures/principal.mjs';
 import assert from 'node:assert/strict';
 import * as realFs from 'node:fs';
 import { chmodSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -161,7 +161,7 @@ test('room membership and briefing verbs are reachable over authenticated RPC wi
   })).error.code, 'method_not_found');
   assert.equal(calls.length, beforeRemovedMethod);
 
-  const cid = `alice@${'A'.repeat(64)}`;
+  const cid = `${agentId('alice')}@${'A'.repeat(64)}`;
   await send('room.command.grants', { room_id: 'r1' });
   assert.deepEqual(calls.at(-1), ['runtimeCommandGrants', 'r1']);
   await send('room.command.role.grants', { room_id: 'r1' });

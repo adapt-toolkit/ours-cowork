@@ -1,4 +1,4 @@
-import { fixtureAddress } from '../tests/fixtures/principal.mjs';
+import { ROOM_AGENT_ID, fixtureAddress } from '../tests/fixtures/principal.mjs';
 import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import React from 'react';
@@ -18,7 +18,7 @@ function room(roomId: string, goal: string, state: RoomDto['state']): RoomDto {
     room_id: roomId,
     room_name: goal,
     identity_name: `cowork-room-${roomId}`,
-    identity_cid: `cid-${roomId}`,
+    identity_cid: `cid-${roomId}`, identity_agent_id: ROOM_AGENT_ID,
     mission: { goal, briefing: `${goal} briefing` },
     state,
     invites: state === 'closed' ? [] : [{

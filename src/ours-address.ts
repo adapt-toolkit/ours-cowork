@@ -1,16 +1,11 @@
-const PRINCIPAL_CID = /^[0-9a-f]{64}$/i;
-const FORBIDDEN_NAME = /[\\/\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u;
+// Agents are addressed by permanent agent ID and principal CID: `<agentId>@<principalCid>`. Names are labels.
+export { formatAddress as identityAddress, parseAddress as parseIdentityAddress } from '@ours.network/sdk/agents';
+import { formatAddress } from '@ours.network/sdk/agents';
 
-export function identityAddress(name: string, principalCid: string): string {
-  return `${name}@${principalCid.toUpperCase()}`;
-}
+/** A room's own address. */
+export const roomAddress = (room: { identity_agent_id: string; identity_cid: string }): string =>
+  formatAddress(room.identity_agent_id, room.identity_cid);
 
-export function parseIdentityAddress(address: string): { name: string; principalCid: string } | undefined {
-  const at = address.lastIndexOf('@');
-  if (at < 1) return undefined;
-  const name = address.slice(0, at);
-  const principalCid = address.slice(at + 1);
-  if (!PRINCIPAL_CID.test(principalCid) || [...name].length > 64 || name !== name.normalize('NFC')
-    || name === '.' || name === '..' || FORBIDDEN_NAME.test(name)) return undefined;
-  return { name, principalCid: principalCid.toUpperCase() };
-}
+/** The authenticated sender of a command. */
+export const senderAddress = (context: { sender_agent_id: string; sender_cid: string }): string =>
+  formatAddress(context.sender_agent_id, context.sender_cid);

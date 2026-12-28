@@ -46,7 +46,7 @@ const coworkEnv = {...cleanEnv, HOME: state, OURS_COWORK_CONFIG: coworkConfig,
 const selection = {endpoint, expectedInstanceId: daemonId, credentialPath, sessionMode: 'external', env: {}};
 const defaults = (name, type = 'agent') => ({name, type, bio: 'Local restart delivery fixture'});
 const bindings = () => JSON.parse(readFileSync(join(daemonState, 'bindings.json'), 'utf8'));
-const lease = name => bindings().externalLeases.find(row => row.identity === name)?.token;
+const lease = id => bindings().externalLeases.find(row => row.agentId === id)?.token;
 const failures = [];
 const clients = [];
 let broker, daemon, observer, ownerSeat, agentSeat, room, coworkStarted = false;
@@ -70,7 +70,7 @@ async function seat(name) {
   const client = await attachOursClient({...selection, leaseToken: randomUUID()});
   clients.push(client);
   const principal = name.toLowerCase();
-  await client.createPrincipal({name: principal});
+  await client.createPrincipal({handle: principal});
   const created = await client.createIdentity({...defaults(name), principal});
   return {name, client, address: created.info.address};
 }
@@ -87,7 +87,7 @@ async function receives(member, text, timeout) {
   while (Date.now() < deadline) {
     const pulled = await bound(member, () => member.client.getMessages({limit: 50}));
     for (const message of pulled.messages) {
-      if (message.from.address !== `${room.identity_name}@${room.identity_cid}`) continue;
+      if (message.from.address !== `${room.identity_agent_id}@${room.identity_cid}`) continue;
       let envelope; try { envelope = JSON.parse(message.text); } catch { continue; }
       if (envelope.kind === 'room_msg' && envelope.text === text) return true;
     }
@@ -109,7 +109,7 @@ async function roundTrip(label, timeout = DELIVERY_TIMEOUT_MS) {
   const result = {};
   for (const [direction, from, to] of [['owner->agent', ownerSeat, agentSeat], ['agent->owner', agentSeat, ownerSeat]]) {
     const text = `${label} ${direction} ${randomUUID()}`;
-    await bound(from, () => from.client.sendMessage({contact: `${room.identity_name}@${room.identity_cid}`, text}));
+    await bound(from, () => from.client.sendMessage({address: `${room.identity_agent_id}@${room.identity_cid}`, text}));
     const delivered = await receives(to, text, timeout);
     result[direction] = {delivered, archived: await archived(text)};
   }
@@ -130,7 +130,7 @@ async function membership() {
   assert(seats.length >= 2 && seats.every(seat => /@[0-9A-F]{64}:/.test(seat)), 'seat snapshot must carry real identities');
   // Each seat's own daemon contact book must still hold the immutable room CID.
   const seat_contacts_room = await Promise.all([ownerSeat, agentSeat].map(async member =>
-    (await bound(member, () => member.client.listContacts())).contacts.some(contact => contact.address === `${room.identity_name}@${room.identity_cid}`)));
+    (await bound(member, () => member.client.listContacts())).contacts.some(contact => contact.address === `${room.identity_agent_id}@${room.identity_cid}`)));
   return JSON.stringify({state: shown.state, room_cid: shown.identity_cid, epoch: shown.membership_epoch, seats, seat_contacts_room});
 }
 const delivered = result => Object.values(result).every(row => row.delivered);
@@ -164,7 +164,7 @@ function daemonLogTail() {
     /startup_room|identity_rebind|failed|refus|BOUND|REASSIGNED/i.test(line)).slice(-8) : [];
 }
 function hostState() {
-  const row = bindings().externalLeases.find(entry => entry.identity === room.identity_name);
+  const row = bindings().externalLeases.find(entry => entry.agentId === room.identity_agent_id);
   return {room_owner_present: Boolean(row?.token)};
 }
 
@@ -175,14 +175,14 @@ async function delayedSupervisor(bootWindow) {
     try {
       for (const pid of workers) process.kill(pid, 'SIGKILL');
       await waitFor(() => workers.every(pid => !alive(pid) || /^\S+ \(.*\) Z /.test(readFileSync(`/proc/${pid}/stat`, 'utf8'))), 'worker killed under a stopped supervisor');
-      const ownerHeld = lease(room.identity_name);
+      const ownerHeld = lease(room.identity_agent_id);
       const logged = readFileSync(join(coworkState, 'daemon.log'), 'utf8').length;
       await assert.rejects(cli(['start']), 'a replacement must be refused while the predecessor supervisor lives');
       const refusal = /cowork (supervisor|daemon) is already running with PID [0-9]+/.exec(readFileSync(join(coworkState, 'daemon.log'), 'utf8').slice(logged));
       note(`  replacement refused by: ${refusal?.[0].replace(/[0-9]+$/, '<pid>') ?? 'unidentified guard'}`);
       // The supervisor-lifetime lock must refuse before any worker is forked.
       if (!process.env.COWORK_RESTART_LEGACY_GUARD) assert.equal(refusal?.[1], 'supervisor');
-      assert.equal(lease(room.identity_name), ownerHeld, 'refused replacement must not touch the predecessor owner');
+      assert.equal(lease(room.identity_agent_id), ownerHeld, 'refused replacement must not touch the predecessor owner');
       assert(!existsSync(join(coworkState, 'owner-terminal')) || !readdirSync(join(coworkState, 'owner-terminal')).some(name => name.endsWith('.json')),
         'the stopped supervisor has not yet published a terminal event');
     } finally { process.kill(supervisor, 'SIGCONT'); }
@@ -255,16 +255,16 @@ async function foreignOwner() {
   await cli(['stop']); coworkStarted = false;
   await waitFor(() => !existsSync(join(coworkState, 'daemon.lock')), 'graceful cowork stop');
   const foreign = await attachOursClient({...selection, leaseToken: randomUUID()}); clients.push(foreign);
-  assert.equal((await foreign.chooseIdentity({name: room.identity_name, force: false})).principalCid, room.identity_cid);
-  const foreignLease = lease(room.identity_name);
+  assert.equal((await foreign.chooseIdentity({id: room.identity_agent_id, force: false})).principalCid, room.identity_cid);
+  const foreignLease = lease(room.identity_agent_id);
   await cli(['start']); coworkStarted = true;
   const refused = await roundTrip('foreign-owner held', 4000);
   assert(!delivered(refused) && !refused['owner->agent'].delivered && !refused['agent->owner'].delivered,
     'cowork must not host a room whose identity a live competitor owns');
-  assert.equal(lease(room.identity_name), foreignLease, 'live competing owner must keep its exact lease');
+  assert.equal(lease(room.identity_agent_id), foreignLease, 'live competing owner must keep its exact lease');
   assert.equal((await foreign.currentIdentity()).principalCid, room.identity_cid);
   await assert.rejects(cli(['room', 'rebind', room.room_id]), /invalid_state/);
-  assert.equal(lease(room.identity_name), foreignLease, 'operator rebind must not displace a live competitor');
+  assert.equal(lease(room.identity_agent_id), foreignLease, 'operator rebind must not displace a live competitor');
   assert.equal((await foreign.releaseLease()).failed, 0);
   await cli(['room', 'rebind', room.room_id]);
   const recovered = await roundTrip('foreign-owner released');
@@ -296,7 +296,7 @@ try {
     if (scenario === 'foreign-owner') { await foreignOwner(); continue; }
     const before = await roundTrip(`${scenario} before`);
     assert(delivered(before), `${scenario}: baseline delivery must work before restart: ${JSON.stringify(before)}`);
-    const leaseBefore = lease(room.identity_name);
+    const leaseBefore = lease(room.identity_agent_id);
     const membersBefore = await membership();
     await restarts[scenario]();
     const visible = (await cli(['room', 'list'])).some(row => row.room_id === room.room_id);
@@ -305,7 +305,7 @@ try {
     const operator = await operatorFanout(`${scenario} after`, after['owner->agent'].delivered ? DELIVERY_TIMEOUT_MS : 5000);
     const ok = delivered(after) && operator.accepted && operator.owner && operator.agent && membership_unchanged;
     note(`${ok ? 'PASS' : 'FAIL'} ${scenario}: ${JSON.stringify({before, after, operator, visible, membership_unchanged,
-      membership: JSON.parse(membersBefore), room_owner_changed: lease(room.identity_name) !== leaseBefore, ...hostState()})}`);
+      membership: JSON.parse(membersBefore), room_owner_changed: lease(room.identity_agent_id) !== leaseBefore, ...hostState()})}`);
     if (!ok) {
       for (const line of daemonLogTail()) note(`  cowork log: ${line}`);
       failures.push(scenario);

@@ -346,7 +346,7 @@ export const ROOM_RPC_METHODS: readonly RpcMethodDocumentation[] = [
       command: commandGrantPatternProperty,
     }, ['room_id', 'caller_cid', 'command']),
     result: 'The complete sorted grant list after the idempotent update.',
-    example: { room_id: EXAMPLE_ROOM_ID, caller_cid: `reviewer@${'A'.repeat(64)}`, command: 'list-members' },
+    example: { room_id: EXAMPLE_ROOM_ID, caller_cid: `${'0123456789abcdef'.repeat(2)}@${'A'.repeat(64)}`, command: 'list-members' },
   },
   {
     method: 'room.command.revoke',
@@ -359,7 +359,7 @@ export const ROOM_RPC_METHODS: readonly RpcMethodDocumentation[] = [
       command: commandGrantPatternProperty,
     }, ['room_id', 'caller_cid', 'command']),
     result: 'The complete sorted grant list after the idempotent update.',
-    example: { room_id: EXAMPLE_ROOM_ID, caller_cid: `reviewer@${'A'.repeat(64)}`, command: 'remove-member' },
+    example: { room_id: EXAMPLE_ROOM_ID, caller_cid: `${'0123456789abcdef'.repeat(2)}@${'A'.repeat(64)}`, command: 'remove-member' },
   },
   {
     method: 'room.history',

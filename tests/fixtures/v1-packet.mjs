@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { attachOursClient } from '@ours.network/sdk';
 import { SdkRoomPacket } from '../../src/packets.ts';
 
-const [name, cid] = process.argv.slice(2);
+const [name, id, cid] = process.argv.slice(2);
 const client = await attachOursClient({
   endpoint: process.env.OURS_DAEMON_URL,
   expectedInstanceId: process.env.OURS_DAEMON_ID,
@@ -13,7 +13,7 @@ const client = await attachOursClient({
   sessionMode: 'external', leaseToken: randomUUID(), env: {},
 });
 const events = [];
-const packet = new SdkRoomPacket(name, cid, client, {log: entry => events.push(JSON.parse(entry))});
+const packet = new SdkRoomPacket({ name, id, principalCid: cid }, client, {log: entry => events.push(JSON.parse(entry))});
 try {
   await assert.rejects(() => client.listContacts(), error => error.code === 'NOT_BOUND');
   await packet.refresh();

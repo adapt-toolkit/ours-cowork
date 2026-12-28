@@ -1,3 +1,4 @@
+import { ROOM_AGENT_ID } from '../tests/fixtures/principal.mjs';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import React from 'react';
@@ -26,7 +27,7 @@ function file(seq: number, filename = 'evidence.bin'): FileRecordDto {
 
 function room(state: RoomDto['state'] = 'active'): RoomDto {
   return {
-    version: 1, room_id: ROOM_ID, room_name: 'Files room', identity_name: 'cowork-files', identity_cid: '1'.repeat(64),
+    version: 1, room_id: ROOM_ID, room_name: 'Files room', identity_name: 'cowork-files', identity_cid: '1'.repeat(64), identity_agent_id: ROOM_AGENT_ID,
     mission: { goal: 'Inspect files', briefing: 'Keep bytes inert' }, state, invites: [], seats: [], created_at: AT,
   };
 }

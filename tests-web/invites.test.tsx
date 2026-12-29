@@ -1,4 +1,4 @@
-import { fixtureAddress } from '../tests/fixtures/principal.mjs';
+import { ROOM_AGENT_ID, fixtureAddress } from '../tests/fixtures/principal.mjs';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import React from 'react';
@@ -10,7 +10,7 @@ import { validateConfirmedRecoveryInvite, validateCreatedInviteReceipt, validate
 
 const ROOM_ONE = '01jz6y7n8p9q0r1s2t3v4w5x70';
 const ROOM_TWO = '01jz6y7n8p9q0r1s2t3v4w5x71';
-const base: RoomDto = { version: 1, room_id: ROOM_ONE, room_name: 'Ship room', identity_name: 'cowork-room', identity_cid: '1'.repeat(64), mission: { goal: 'Ship', briefing: 'Brief' }, state: 'provisioning', invites: [], seats: [], created_at: '2026-08-03T00:00:00Z' };
+const base: RoomDto = { version: 1, room_id: ROOM_ONE, room_name: 'Ship room', identity_name: 'cowork-room', identity_cid: '1'.repeat(64), identity_agent_id: ROOM_AGENT_ID, mission: { goal: 'Ship', briefing: 'Brief' }, state: 'provisioning', invites: [], seats: [], created_at: '2026-08-03T00:00:00Z' };
 
 describe('invite management', () => {
   it('submits once and forgets a copied create secret on close', async () => {

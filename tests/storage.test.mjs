@@ -1,4 +1,4 @@
-import { fixtureAddress } from './fixtures/principal.mjs';
+import { ROOM_AGENT_ID, fixtureAddress } from './fixtures/principal.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -17,7 +17,7 @@ const AT = '2026-08-02T10:11:12.345Z';
 function room(overrides = {}) {
   return {
     version: 2, room_id: ROOM_ID, room_name: 'Release room',
-    identity_name: `cowork-room-${ROOM_ID}`, identity_cid: '1'.repeat(64),
+    identity_name: `cowork-room-${ROOM_ID}`, identity_cid: '1'.repeat(64), identity_agent_id: ROOM_AGENT_ID,
     mission: { goal: 'Ship it', briefing: 'Work together.', briefing_version: 1 },
     role_briefings: {},
     rest_roles: [],
@@ -83,7 +83,7 @@ function intakeRejection(sourceKind, sourceId, overrides = {}) {
 function roomV1(overrides = {}) {
   return {
     version: 1, room_id: ROOM_ID, identity_name: `cowork-room-${ROOM_ID}`,
-    identity_cid: '1'.repeat(64), mission: { goal: 'Ship it', briefing: 'Work together.' },
+    identity_cid: '1'.repeat(64), identity_agent_id: ROOM_AGENT_ID, mission: { goal: 'Ship it', briefing: 'Work together.' },
     state: 'provisioning', invites: [], seats: [], created_at: AT, ...overrides,
   };
 }
@@ -517,7 +517,7 @@ test('delete is closed-only, fail-closed on residue, and removes SQLite plus blo
 test('discardPendingProvisioning removes only the exact empty fresh sentinel', async (t) => {
   const { stateDir, store, cleanup } = temporaryStore(); t.after(cleanup);
   const identityName = 'cowork:Release room';
-  await store.create(room({ identity_name: identityName, identity_cid: '', status: 'packet_pending' }));
+  await store.create(room({ identity_name: identityName, identity_cid: '', identity_agent_id: '', status: 'packet_pending' }));
   await assert.rejects(store.discardPendingProvisioning(ROOM_ID, 'cowork:Different'), /exact empty provisioning sentinel/);
   assert.equal(existsSync(join(stateDir, 'rooms', ROOM_ID)), true);
   await store.discardPendingProvisioning(ROOM_ID, identityName);
@@ -541,7 +541,7 @@ test('discardPendingProvisioning preserves every metadata guard mismatch', async
   ];
   for (const [label, mutate] of mismatches) {
     const { stateDir, store, cleanup } = temporaryStore(); t.after(cleanup);
-    await store.create(room({ identity_name: identityName, identity_cid: '', status: 'packet_pending' }));
+    await store.create(room({ identity_name: identityName, identity_cid: '', identity_agent_id: '', status: 'packet_pending' }));
     const roomDir = join(stateDir, 'rooms', ROOM_ID);
     const metadataPath = join(roomDir, 'room.json');
     const descriptor = JSON.parse(readFileSync(metadataPath, 'utf8'));
@@ -558,7 +558,7 @@ test('discardPendingProvisioning fails closed on archive, blob, or unexpected re
   for (const residue of ['archive', 'blob', 'unexpected']) {
     const { stateDir, store, cleanup } = temporaryStore(); t.after(cleanup);
     const identityName = 'cowork:Release room';
-    await store.create(room({ identity_name: identityName, identity_cid: '', status: 'packet_pending' }));
+    await store.create(room({ identity_name: identityName, identity_cid: '', identity_agent_id: '', status: 'packet_pending' }));
     const roomDir = join(stateDir, 'rooms', ROOM_ID);
     if (residue === 'archive') await store.append(ROOM_ID, message(1));
     if (residue === 'blob') writeFileSync(join(roomDir, 'blobs', 'residue'), 'x');
@@ -1027,7 +1027,7 @@ test('thread file refusal survives SQLite restart with no blob, fanout, or repea
       message_id: rootId, recipient_identity: member.identity });
     await store.append(ROOM_ID, { version: 1, kind: 'relay_result', room_id: ROOM_ID, at: AT,
       message_id: rootId, recipient_identity: member.identity, intent_record_id: intent.record_id,
-      status: 'queued', wire_id: `root-${member.identity[0]}` });
+      status: 'queued', wire_id: `root-${member.identity[0].toUpperCase()}` });
   }
   // The newest archive record is deliberately outside readReplyRows' filtered kinds.
   await store.append(ROOM_ID, intakeRejection('message', 81));

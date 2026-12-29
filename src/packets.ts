@@ -13,7 +13,8 @@ import {
   MAX_FILE_BYTES,
   sdkIdentityNameError,
 } from './contracts.ts';
-import { identityAddress } from './ours-address.ts';
+import type { AgentAddress } from '@ours.network/sdk/agents';
+import { identityAddress, parseIdentityAddress } from './ours-address.ts';
 import { SHARED_ROOM_COMMANDS } from './command-names.ts';
 import { traced, type OperationTrace } from './diagnostics.ts';
 import { ROOM_RPC_METHODS, PRIVATE_ROOM_RPC_METHODS } from './openapi.ts';
@@ -75,9 +76,19 @@ export interface RoomRuntimeCommandHandlers {
   ): JsonValue | Promise<JsonValue>;
 }
 
+export interface RoomContact {
+  name: string;
+  principalName?: string;
+  address: string;
+  accepted_via_invite_id?: string;
+}
+
 export interface RoomPacket {
   readonly name: string;
   readonly cid: string;
+  readonly agentId: string;
+  /** `<agentId>@<principalCid>`: what the room is, whatever its name. */
+  readonly address: string;
   /** Prove and restore this packet's exact persisted daemon identity lease. */
   rebind(): Promise<{ name: string; cid: string; status: 'rebound' }>;
   mintInvite(mode: InviteMode): Promise<{ blob: string; invite_id: string; reusable: boolean }>;
@@ -91,12 +102,8 @@ export interface RoomPacket {
   listInvites(): Array<{ invite_id: string; mode: InviteMode }>;
   /** Whether contact records carry authenticated core invite provenance. */
   readonly supportsInviteProvenance: boolean;
-  listContacts(): Array<{
-    name: string;
-    address: string;
-    accepted_via_invite_id?: string;
-  }>;
-  listLocalPeers(): Promise<Array<{ name: string; address: string }>>;
+  listContacts(): RoomContact[];
+  listLocalPeers(): Promise<Array<{ name: string; principal_name?: string; address: string }>>;
   /** Reconcile only contacts before retry-sensitive removal work. */
   refreshContacts(): Promise<void>;
   /** Replace the room identity's public catalog with the bounded cowork command set. */
@@ -107,9 +114,9 @@ export interface RoomPacket {
   acknowledgeMessage(expected: InboxItem, onUnexpected: (item: InboxItem) => Promise<void>): Promise<void>;
   listUnreadFiles(limit: number): Promise<FileInboxItem[]>;
   acknowledgeFile(expected: FileInboxItem): Promise<void>;
-  send(contactCid: string, body: string, replyTo?: ReplyReference): Promise<{ status: RelayStatus; wire_id?: string }>;
-  sendFile(contactCid: string, filename: string, mime: string, data: Buffer, replyTo?: ReplyReference): Promise<{ status: RelayStatus; wire_id?: string }>;
-  removeContact(contactCid: string): Promise<{
+  send(contactAddress: string, body: string, replyTo?: ReplyReference): Promise<{ status: RelayStatus; wire_id?: string }>;
+  sendFile(contactAddress: string, filename: string, mime: string, data: Buffer, replyTo?: ReplyReference): Promise<{ status: RelayStatus; wire_id?: string }>;
+  removeContact(contactAddress: string): Promise<{
     status: RelayStatus;
     notified: boolean;
     key_material_retained: true;
@@ -139,32 +146,30 @@ export class LegacyCoworkStateError extends Error {
   }
 }
 
-/** Exact SDK proof that the requested contact CID is already absent. */
+/** Exact SDK proof that the requested contact is already absent. */
 export class ContactAlreadyAbsentError extends Error {
-  readonly contactCid: string;
+  readonly contactAddress: string;
 
-  constructor(contactCid: string, cause: unknown) {
-    super(`contact already absent: ${contactCid}`, { cause });
+  constructor(contactAddress: string, cause: unknown) {
+    super(`contact already absent: ${contactAddress}`, { cause });
     this.name = 'ContactAlreadyAbsentError';
-    this.contactCid = contactCid;
+    this.contactAddress = contactAddress;
   }
 }
 
-function isExactSdkMissingContact(error: unknown, identityName: string, address: string): boolean {
-  return error instanceof Error
-    && 'code' in error
-    && error.code === 'NO_SUCH_CONTACT'
-    && error.message === `identity "${identityName}" has no contact ${address}.`;
+/** The removal named one exact address, so this code can only mean that contact is absent. */
+function isExactSdkMissingContact(error: unknown): boolean {
+  return error instanceof Error && 'code' in error && error.code === 'NO_SUCH_CONTACT';
 }
 
 export class RoomIdentityMismatchError extends Error {
   constructor(expected: string, found: string) {
-    super(`room identity CID mismatch during rebind: expected "${expected}", found "${found}"`);
+    super(`room identity mismatch during rebind: expected "${expected}", found "${found}"`);
     this.name = 'RoomIdentityMismatchError';
   }
 }
 
-/** Standard-SDK room identities selected from the shared daemon by local name. */
+/** Standard-SDK room identities created by local name and then selected by permanent address. */
 export class PacketRegistry {
   private readonly packets = new Map<string, SdkRoomPacket>();
   private readonly trackers = new Map<string, () => void>();
@@ -191,15 +196,13 @@ export class PacketRegistry {
     this.rebindRandom = options.rebindRandom ?? Math.random;
     this.owners = options.owners;
     this.trace = options.trace;
-    this.unsubscribe = host.onIdentityNotify((name, event) => {
-      const found = [...this.packets.entries()].find(([, packet]) => packet.name === name);
+    this.unsubscribe = host.onIdentityNotify((agentId, event) => {
+      const found = [...this.packets.entries()].find(([, packet]) => packet.agentId === agentId);
       if (!found) return;
       const [roomId, packet] = found;
-      // A delayed event for a previous identity with the same name has no authority.
-      if (event?.event === 'contact_removed' && event.identity_cid !== packet.cid) return;
       return packet.refresh().then(
         () => this.onNotify(roomId, event?.event === 'contact_removed' ? 'contact_removed' : 'message_received'),
-        (error) => { this.log(`[${name}] failed to refresh SDK state after notification:`, error); throw error; },
+        (error) => { this.log(`[${packet.name}] failed to refresh SDK state after notification:`, error); throw error; },
       );
     });
   }
@@ -218,7 +221,7 @@ export class PacketRegistry {
       throw await sdkNameError(
         'NAME_TAKEN',
         `shared ours daemon already contains unproven room identity "${identityName}"; ` +
-        'refusing to adopt it without a durably recorded CID',
+        'refusing to adopt it without a durably recorded address',
       );
     }
   }
@@ -233,14 +236,13 @@ export class PacketRegistry {
         bio,
         type: 'application',
       });
-      const cid = created.info.principalCid;
-      const packet = new SdkRoomPacket(identityName, cid, client, {
+      const packet = new SdkRoomPacket(created.info, client, {
         roomId, log: this.log, sleep: this.rebindSleep, random: this.rebindRandom,
         onReleased: () => this.forgetOwner(roomId, owner), trace: this.trace,
       });
       await packet.refresh();
       this.packets.set(roomId, packet);
-      this.track(roomId, identityName);
+      this.track(roomId, packet.agentId);
       return packet;
     } catch (error) {
       await this.discard(roomId, client, owner);
@@ -251,24 +253,21 @@ export class PacketRegistry {
     }
   }
 
-  async restore(roomId: string, expectedCid: string, identityName: string): Promise<RoomPacket> {
+  async restore(roomId: string, expectedAddress: string, identityName: string): Promise<RoomPacket> {
     validateRoomId(roomId);
     await this.assertStandardIdentity(roomId, identityName);
     this.assertNoLegacyState(roomId);
-    if (expectedCid === undefined || expectedCid.length === 0) {
-      throw new Error(`refusing to restore room identity "${identityName}" without a durably recorded expected CID`);
+    const expected = parseIdentityAddress(expectedAddress);
+    if (!expected) {
+      throw new Error(`refusing to restore room identity "${identityName}" without a durably recorded address`);
     }
     if (this.packets.has(roomId)) throw new Error(`room identity "${roomId}" is already hosted`);
-    const available = await this.host.listIdentityNames(new Set([identityName]));
-    if (!available.has(identityName)) {
-      throw new Error(`shared ours daemon does not contain the established room identity "${identityName}"`);
-    }
     // Reconnect as this room's recorded owner: after an abrupt loss of the
     // whole cowork process tree the daemon still holds that exact lease.
     const recorded = this.owners?.recorded(roomId);
     if (recorded !== undefined) {
       try {
-        return await this.restoreAs(roomId, expectedCid, identityName, recorded, true);
+        return await this.restoreAs(roomId, expected, identityName, recorded, true);
       } catch (error) {
         // For an external owner the daemon raises BINDING_REASSIGNED only once
         // that exact ID is in its retired set ("use a new owner instance
@@ -277,12 +276,12 @@ export class PacketRegistry {
         this.owners!.forget(roomId, recorded);
       }
     }
-    return this.restoreAs(roomId, expectedCid, identityName, this.owners?.mint(roomId), false);
+    return this.restoreAs(roomId, expected, identityName, this.owners?.mint(roomId), false);
   }
 
   private async restoreAs(
     roomId: string,
-    expectedCid: string,
+    expected: AgentAddress,
     identityName: string,
     owner: string | undefined,
     reconnect: boolean,
@@ -290,23 +289,26 @@ export class PacketRegistry {
     const client = await this.host.createClient(owner);
     try {
       const bound = await traced(this.trace, 'sdk', 'choose_identity',
-        () => client.chooseIdentity({ name: identityName, force: false }));
-      if (expectedCid !== undefined && bound.principalCid !== expectedCid) {
-        throw new Error(`restored room identity CID mismatch: expected "${expectedCid}", found "${bound.principalCid}"`);
+        () => client.chooseIdentity({ id: expected.agentId, force: false }));
+      if (bound.principalCid !== expected.principalCid) {
+        throw new Error(`restored room identity CID mismatch: expected "${expected.principalCid}", found "${bound.principalCid}"`);
       }
-      const packet = new SdkRoomPacket(identityName, bound.principalCid, client, {
+      const packet = new SdkRoomPacket(bound, client, {
         roomId, log: this.log, sleep: this.rebindSleep, random: this.rebindRandom,
         onReleased: () => this.forgetOwner(roomId, owner), trace: this.trace,
       });
       await packet.refresh();
       if (reconnect) this.log(JSON.stringify({ event: 'room_owner_reconnected', room_id: roomId, identity_cid: bound.principalCid }));
       this.packets.set(roomId, packet);
-      this.track(roomId, identityName);
+      this.track(roomId, packet.agentId);
       return packet;
     } catch (error) {
       // A refused reconnect must not release the recorded owner's own lease.
       if (reconnect) await client.close().catch(() => {});
       else await this.discard(roomId, client, owner);
+      if (sdkErrorCode(error) === 'NO_SUCH_IDENTITY') {
+        throw new Error(`shared ours daemon does not contain the established room identity "${identityName}"`, { cause: error });
+      }
       throw error;
     }
   }
@@ -373,15 +375,14 @@ export class PacketRegistry {
     if (errors.length) throw new AggregateError(errors, 'failed to release room SDK leases');
   }
 
-  /** Begin the shared daemon notification watch for one locally known name. */
-  private track(roomId: string, identityName: string): void {
-    // The registry already owns the exact mapping; identity names need not
-    // contain the room ID. Subscribe before the watcher reports startup health.
-    const unsubscribe = this.host.onResourceHealth?.((name, healthy, pending) => {
-      if (name === identityName) this.onResourceHealth(roomId, healthy, pending);
+  /** Begin the shared daemon notification watch for one room agent. */
+  private track(roomId: string, agentId: string): void {
+    // Subscribe before the watcher reports startup health.
+    const unsubscribe = this.host.onResourceHealth?.((id, healthy, pending) => {
+      if (id === agentId) this.onResourceHealth(roomId, healthy, pending);
     });
     try {
-      const untrack = this.host.trackIdentity(identityName);
+      const untrack = this.host.trackIdentity(agentId);
       this.trackers.set(roomId, () => {
         try { untrack(); }
         finally { unsubscribe?.(); this.onResourceHealth(roomId, true); }
@@ -429,6 +430,8 @@ async function isTypedNameRefusal(error: unknown): Promise<boolean> {
 export class SdkRoomPacket implements RoomPacket {
   readonly name: string;
   readonly cid: string;
+  readonly agentId: string;
+  readonly address: string;
   private readonly client: OursClient;
   private readonly roomId: string;
   private readonly log: (...parts: unknown[]) => void;
@@ -437,19 +440,14 @@ export class SdkRoomPacket implements RoomPacket {
   private readonly onReleased: () => void;
   private readonly trace?: OperationTrace;
   private rebindWork?: Promise<{ name: string; cid: string; status: 'rebound' }>;
-  private contacts: Array<{
-    name: string;
-    address: string;
-    accepted_via_invite_id?: string;
-  }> = [];
+  private contacts: RoomContact[] = [];
   private hasInviteProvenance = false;
   private invites: Array<{ invite_id: string; mode: InviteMode }> = [];
   private refreshWork?: Promise<void>;
   private contactRefreshWork?: Promise<void>;
 
   constructor(
-    name: string,
-    cid: string,
+    identity: { id: string; name: string; principalCid: string },
     client: OursClient,
     recovery: {
       roomId?: string;
@@ -460,9 +458,11 @@ export class SdkRoomPacket implements RoomPacket {
       trace?: OperationTrace;
     } = {},
   ) {
-    this.roomId = recovery.roomId ?? name;
-    this.name = name;
-    this.cid = cid;
+    this.roomId = recovery.roomId ?? identity.name;
+    this.name = identity.name;
+    this.cid = identity.principalCid;
+    this.agentId = identity.id;
+    this.address = identityAddress(identity.id, identity.principalCid);
     this.client = client;
     this.log = recovery.log ?? (() => {});
     this.rebindSleep = recovery.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
@@ -482,7 +482,7 @@ export class SdkRoomPacket implements RoomPacket {
     for (let attempt = 1; attempt <= 3; attempt += 1) {
       this.observe('identity_rebind_attempt', { attempt });
       try {
-        const bound = await this.sdkCall('choose_identity', () => this.client.chooseIdentity({ name: this.name, force: false }));
+        const bound = await this.sdkCall('choose_identity', () => this.client.chooseIdentity({ id: this.agentId, force: false }));
         if (bound.principalCid !== this.cid) {
           throw new RoomIdentityMismatchError(this.cid, bound.principalCid);
         }
@@ -526,7 +526,7 @@ export class SdkRoomPacket implements RoomPacket {
   }
 
   private observe(event: string, detail: Record<string, unknown> = {}): void {
-    this.log(JSON.stringify({ event, room_id: this.roomId, identity_name: this.name, identity_cid: this.cid, ...detail }));
+    this.log(JSON.stringify({ event, room_id: this.roomId, identity_name: this.name, identity_agent_id: this.agentId, identity_cid: this.cid, ...detail }));
   }
 
   refresh(): Promise<void> {
@@ -575,8 +575,8 @@ export class SdkRoomPacket implements RoomPacket {
     return {
       invite_id: createHash('sha256').update(decoded).digest('hex'),
       address: result.address,
-      inviter_name: result.remote,
-      pending_name: result.display,
+      inviter_name: result.agentName,
+      pending_name: result.contactName,
     };
   }
 
@@ -588,19 +588,15 @@ export class SdkRoomPacket implements RoomPacket {
 
   listInvites(): Array<{ invite_id: string; mode: InviteMode }> { return this.invites.map((invite) => ({ ...invite })); }
   get supportsInviteProvenance(): boolean { return this.hasInviteProvenance; }
-  listContacts(): Array<{
-    name: string;
-    address: string;
-    accepted_via_invite_id?: string;
-  }> {
+  listContacts(): RoomContact[] {
     return this.contacts.map((contact) => ({ ...contact }));
   }
 
-  async listLocalPeers(): Promise<Array<{ name: string; address: string }>> {
+  async listLocalPeers(): Promise<Array<{ name: string; principal_name?: string; address: string }>> {
     const rows = await this.runBound(() => this.client.listIdentities());
-    return rows.filter((row) => row.principalCid === this.cid && row.name !== this.name
+    return rows.filter((row) => row.principalCid === this.cid && row.id !== this.agentId
       && row.temp?.state !== 'stale' && row.temp?.state !== 'closing')
-      .map((row) => ({ name: row.displayName ?? row.name, address: identityAddress(row.name, row.principalCid) }));
+      .map((row) => ({ name: row.name, principal_name: row.principalName, address: row.address }));
   }
 
   private runtimeHandlers?: RoomRuntimeCommandHandlers;
@@ -748,9 +744,9 @@ export class SdkRoomPacket implements RoomPacket {
     assertReceivedFile(expected, pulled.files[0]!);
   }
 
-  async send(contactCid: string, body: string, replyTo?: ReplyReference): Promise<{ status: RelayStatus; wire_id?: string }> {
+  async send(contactAddress: string, body: string, replyTo?: ReplyReference): Promise<{ status: RelayStatus; wire_id?: string }> {
     return sendResult(this.runBound(() => this.client.sendMessage({
-      contact: contactCid,
+      address: contactAddress,
       text: body,
       ...(replyTo === undefined ? {} : {
         reply_to_wire_id: replyTo.wire_id,
@@ -759,12 +755,12 @@ export class SdkRoomPacket implements RoomPacket {
     }), 'send_message'));
   }
 
-  async sendFile(contactCid: string, filename: string, mime: string, data: Buffer, replyTo?: ReplyReference): Promise<{ status: RelayStatus; wire_id?: string }> {
+  async sendFile(contactAddress: string, filename: string, mime: string, data: Buffer, replyTo?: ReplyReference): Promise<{ status: RelayStatus; wire_id?: string }> {
     const validName = FileNameSchema.parse(filename);
     const validMime = FileMimeSchema.parse(mime);
     if (data.length > MAX_FILE_BYTES) throw new RangeError(`room files must be at most ${MAX_FILE_BYTES} bytes (2 MiB)`);
     return sendResult(this.runBound(() => this.client.sendFile({
-      contact: contactCid,
+      address: contactAddress,
       data_base64: data.toString('base64'),
       filename: validName,
       mime: validMime,
@@ -775,20 +771,20 @@ export class SdkRoomPacket implements RoomPacket {
     }), 'send_file'));
   }
 
-  async removeContact(contactCid: string): Promise<{ status: RelayStatus; notified: boolean; key_material_retained: true }> {
+  async removeContact(contactAddress: string): Promise<{ status: RelayStatus; notified: boolean; key_material_retained: true }> {
     let result: Awaited<ReturnType<OursClient['removeContact']>>;
     try {
-      result = await this.runBound(() => this.client.removeContact({ contact: contactCid }), 'remove_contact');
+      result = await this.runBound(() => this.client.removeContact({ address: contactAddress }), 'remove_contact');
     } catch (error) {
-      if (!isExactSdkMissingContact(error, this.name, contactCid)) throw error;
-      throw new ContactAlreadyAbsentError(contactCid, error);
+      if (!isExactSdkMissingContact(error)) throw error;
+      throw new ContactAlreadyAbsentError(contactAddress, error);
     }
     const notified = result.notified === true;
     // The mutation response is authoritative for this exact target, but it is
     // not a replacement contact list. Evict only that target synchronously so
     // a later, unrelated refresh failure cannot resurrect it in this process.
     // The next close attempt refreshes the complete view before taking effects.
-    this.contacts = this.contacts.filter((contact) => contact.address !== contactCid);
+    this.contacts = this.contacts.filter((contact) => contact.address !== contactAddress);
     return { status: notified ? 'queued' : 'send_failed', notified, key_material_retained: true };
   }
 
@@ -809,7 +805,7 @@ export class SdkRoomPacket implements RoomPacket {
 
   async destroy(): Promise<void> {
     await this.quiesce();
-    await this.client.removeIdentity({ name: this.name });
+    await this.client.removeIdentity({ id: this.agentId });
     await this.close();
   }
 }
@@ -842,7 +838,7 @@ async function fileItem(file: IncomingFileMeta, bytes: Uint8Array): Promise<File
   assertIncomingFile(file, bytes);
   return {
     file_id: file.file_id,
-    sender_id: identityAddress(file.peer_identity, file.from.id),
+    sender_id: identityAddress(file.peer_agent_id, file.from.id),
     sender_name: file.from.name,
     filename: file.filename,
     mime: file.mime,
@@ -866,7 +862,7 @@ function messageItem(history: HistoryMessage, expectedState: 'unread' | 'read' =
   validateReply(history.reply_to, 'message');
   return {
     msg_id: history.msg_id,
-    sender_id: identityAddress(history.peer_identity, history.from.id),
+    sender_id: identityAddress(history.peer_agent_id, history.from.id),
     sender_name: history.from.name,
     text: history.text,
     date: normalizeDate(history.date),
@@ -882,7 +878,7 @@ function assertListedMessage(
   if (listed.seq !== history.seq
     || listed.msg_id !== history.msg_id
     || listed.wire_id !== history.wire_id
-    || listed.peer_identity !== history.peer_identity
+    || listed.peer_agent_id !== history.peer_agent_id
     || listed.from.id !== history.from.id
     || listed.from.name !== history.from.name
     || normalizeDate(listed.date) !== normalizeDate(history.date)

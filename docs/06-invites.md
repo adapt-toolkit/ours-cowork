@@ -29,7 +29,7 @@ The web console shows each returned invite secret once in a blocking receipt. Co
 After restart, `room recover <room-id>` can mint replacements for durable invites marked as needing replacement. Preserve each returned replacement blob before confirming its exact old/new pair with `room recover <room-id> --confirm <old-invite-id> <new-invite-id>`. The web recovery receipt names both IDs and requires the same confirmation. Each invocation makes exactly one local management request.
 
 To seat an identity on the same local Principal, use
-`ours-cowork room admit-local <room-id> <name@principalCid> --role <label>`.
+`ours-cowork room admit-local <room-id> <agentId@principalCid> --role <label>`.
 The private management endpoint verifies the identity against the daemon and
 records the seat directly. Local seats exchange messages, files and commands
 through the local SDK. Use invitations for identities on other Principals.

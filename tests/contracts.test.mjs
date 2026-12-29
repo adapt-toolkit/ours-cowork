@@ -1,4 +1,4 @@
-import { fixtureAddress } from './fixtures/principal.mjs';
+import { ROOM_AGENT_ID, fixtureAddress } from './fixtures/principal.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
@@ -43,7 +43,7 @@ function room(overrides = {}) {
     room_id: ROOM_ID,
     room_name: 'Release room',
     identity_name: 'cowork:Release room',
-    identity_cid: '1'.repeat(64),
+    identity_cid: '1'.repeat(64), identity_agent_id: ROOM_AGENT_ID,
     mission: { goal: 'Ship it', briefing: 'Work together.', briefing_version: 1 },
     role_briefings: {},
     rest_roles: [],
@@ -64,7 +64,7 @@ function roomAsV1(overrides = {}) {
     version: 1,
     room_id: ROOM_ID,
     identity_name: `cowork-room-${ROOM_ID}`,
-    identity_cid: '1'.repeat(64),
+    identity_cid: '1'.repeat(64), identity_agent_id: ROOM_AGENT_ID,
     mission: { goal: 'Ship it', briefing: 'Work together.' },
     state: 'provisioning',
     invites: [],
@@ -289,7 +289,7 @@ test('room and invite schemas are strict, versioned, and enforce invite threshol
 
 test('only the exact packet-pending room sentinel may have an empty identity CID', () => {
   const pending = room({
-    identity_cid: '',
+    identity_cid: '', identity_agent_id: '',
     status: 'packet_pending',
   });
   assert.equal(RoomSchema.parse(pending).identity_cid, '');
@@ -728,7 +728,7 @@ function roomV2(overrides = {}) {
     room_id: ROOM_ID,
     room_name: 'Release room',
     identity_name: `cowork-room-${ROOM_ID}`,
-    identity_cid: '1'.repeat(64),
+    identity_cid: '1'.repeat(64), identity_agent_id: ROOM_AGENT_ID,
     mission: { goal: 'Ship it', briefing: 'Work together.', briefing_version: 1 },
     role_briefings: {},
     rest_roles: [],

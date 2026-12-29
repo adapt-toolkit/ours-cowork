@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 
 import { z } from 'zod';
+import { isAgentId } from '@ours.network/sdk/agents';
 import { IdentityAddressSchema } from './address-schema.ts';
 import { ConsumerCommandNameSchema, StoredConsumerDefinitionSchema } from './consumer-commands.ts';
 import { RUNTIME_COMMAND_NAMES } from './command-names.ts';
@@ -204,6 +205,8 @@ const SeatV1Schema = z.object({
 export const SeatSchema = z.object({
   identity: IdentityAddressSchema,
   display_name: NonEmptyStringSchema,
+  /** The member's permanent principal name: the second half of its label. */
+  principal_name: NonEmptyStringSchema.optional(),
   role: RoleSchema,
   invite_id: NonEmptyStringSchema,
   accepted_at: Rfc3339Schema.optional(),
@@ -365,6 +368,7 @@ interface RoomLineageView {
   room_name?: string;
   identity_name: string;
   identity_cid: string;
+  identity_agent_id: string;
   state: z.infer<typeof RoomStateSchema>;
   status?: string;
   invites: z.infer<typeof RoomInviteSchema>[];
@@ -386,6 +390,13 @@ function refineRoomLineage(room: RoomLineageView, context: z.RefinementCtx): voi
       code: z.ZodIssueCode.custom,
       path: ['identity_cid'],
       message: 'empty identity_cid is reserved for the exact packet_pending provisioning sentinel',
+    });
+  }
+  if ((room.identity_cid === '') !== (room.identity_agent_id === '')) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['identity_agent_id'],
+      message: 'identity_agent_id and identity_cid are recorded together',
     });
   }
   if (room.identity_cid !== '' && room.status === 'packet_pending') {
@@ -454,6 +465,8 @@ const RoomCommonShape = {
   room_id: LowerCrockfordUlidSchema,
   identity_name: NonEmptyStringSchema,
   identity_cid: z.string(),
+  /** The room agent's permanent ID; together with identity_cid it is the room's address. */
+  identity_agent_id: z.string().refine((id) => id === '' || isAgentId(id), 'must be an agent ID'),
   state: RoomStateSchema,
   activation_requirements: ActivationRequirementsSchema.optional(),
   status: NonEmptyStringSchema.optional(),

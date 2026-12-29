@@ -1,4 +1,4 @@
-import { fixtureAddress } from './fixtures/principal.mjs';
+import { ROOM_AGENT_ID, agentId, fixtureAddress } from './fixtures/principal.mjs';
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import * as fs from 'node:fs';
@@ -83,6 +83,8 @@ class MemoryStore {
 class FakePacket {
   name = `cowork-room-${ROOM_ID}`;
   cid = '1'.repeat(64);
+  agentId = ROOM_AGENT_ID;
+  address = `${ROOM_AGENT_ID}@${'1'.repeat(64)}`;
   contacts = [
     { name: 'Alice', address: fixtureAddress('alice') },
     { name: 'Outsider', address: fixtureAddress('outsider') },
@@ -158,7 +160,7 @@ function room(overrides = {}) {
     room_id: ROOM_ID,
     room_name: 'Release room',
     identity_name: `cowork-room-${ROOM_ID}`,
-    identity_cid: '1'.repeat(64),
+    identity_cid: '1'.repeat(64), identity_agent_id: ROOM_AGENT_ID,
     mission: { goal: 'Ship', briefing: 'Read the mission.', briefing_version: 1 },
     role_briefings: {},
     anonymous: false,
@@ -562,7 +564,7 @@ async function commandFixture(command) {
   f.packet.contacts = [{ name: 'Alice', address: cid }];
   f.packet.registerRuntimeCommands = async (handlers) => { f.packet.runtimeCommands = handlers; };
   await f.service.recoverPacket(ROOM_ID);
-  return { ...f, context: { sender_cid: 'A'.repeat(64), sender_identity: 'alice', sender_name: 'Alice', request_wire_id: 'B'.repeat(64) } };
+  return { ...f, context: { sender_cid: 'A'.repeat(64), sender_agent_id: agentId('alice'), sender_name: 'Alice', request_wire_id: 'B'.repeat(64) } };
 }
 
 test('lifecycle command acceptance is durable before reply and execution follows SDK completion', async () => {
@@ -597,7 +599,7 @@ test('lifecycle command acceptance is durable before reply and execution follows
 
 test('competing lifecycle requests cannot overwrite an accepted delete and missing acknowledgement can resume', async () => {
   const f = await commandFixture('room.delete');
-  await f.service.grantRuntimeCommand(ROOM_ID, { caller_cid: fixtureAddress(f.context.sender_identity, f.context.sender_cid), command: 'room.close' });
+  await f.service.grantRuntimeCommand(ROOM_ID, { caller_cid: fixtureAddress(f.context.sender_agent_id, f.context.sender_cid), command: 'room.close' });
   const call = f.packet.runtimeCommands.sharedCommand;
   assert.equal((await call('room.delete', { confirm: true }, f.context)).result.status, 'accepted');
   assert.equal((await call('room.delete', { confirm: true }, f.context)).result.status, 'accepted', 'same request is idempotent');
@@ -654,8 +656,8 @@ test('interrupted deletion keeps its pending intent through archive removal and 
 
 test('text acknowledgement promoting close stops later snapshot work and shared commands', async () => {
   const f = await commandFixture('room.close');
-  await f.service.grantRuntimeCommand(ROOM_ID, { caller_cid: fixtureAddress(f.context.sender_identity, f.context.sender_cid), command: 'room.settings' });
-  const rows = [1, 2].map((n) => ({ msg_id: n, wire_id: String(n).repeat(64), sender_id: fixtureAddress(f.context.sender_identity, f.context.sender_cid),
+  await f.service.grantRuntimeCommand(ROOM_ID, { caller_cid: fixtureAddress(f.context.sender_agent_id, f.context.sender_cid), command: 'room.settings' });
+  const rows = [1, 2].map((n) => ({ msg_id: n, wire_id: String(n).repeat(64), sender_id: fixtureAddress(f.context.sender_agent_id, f.context.sender_cid),
     sender_name: 'Alice', text: `text ${n}`, date: AT }));
   let acknowledgements = 0;
   f.packet.listUnreadMessages = async () => rows;

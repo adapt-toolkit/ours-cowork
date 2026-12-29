@@ -1,3 +1,4 @@
+import { agentId, ROOM_AGENT_ID } from './fixtures/principal.mjs';
 import assert from 'node:assert/strict';
 import { accessSync, constants, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
@@ -43,7 +44,7 @@ function resolveChromeExecutable() {
   throw new Error('system Chrome is required for test:browser; set COWORK_CHROME_PATH or install google-chrome/chromium (no browser download is performed)');
 }
 
-const BROWSER_PARTICIPANT = `Browser Participant@${'B'.repeat(64)}`;
+const BROWSER_PARTICIPANT = `${agentId('Browser Participant')}@${'B'.repeat(64)}`;
 
 function makeRoom(roomId = ROOM_ID, roomName = 'Browser room') {
   return {
@@ -51,7 +52,7 @@ function makeRoom(roomId = ROOM_ID, roomName = 'Browser room') {
     room_id: roomId,
     room_name: roomName,
     identity_name: `cowork:${roomName}`,
-    identity_cid: 'A'.repeat(64),
+    identity_cid: 'A'.repeat(64), identity_agent_id: ROOM_AGENT_ID,
     mission: { goal: 'Browser release proof', briefing: 'Exercise the shipped console.' },
     state: 'provisioning',
     invites: [],
@@ -146,7 +147,7 @@ function messageRecord(room, seq, text, roomVoice = false) {
     version: 1, room_id: room.room_id, seq, record_id: `${room.room_id}:${seq}`, at: CREATED_AT,
     kind: 'message', message_id: MESSAGE_ID,
     author: roomVoice
-      ? { identity: `${room.identity_name}@${room.identity_cid}`, display_name: room.identity_name, role: 'room' }
+      ? { identity: `${room.identity_agent_id}@${room.identity_cid}`, display_name: room.identity_name, role: 'room' }
       : { identity: BROWSER_PARTICIPANT, display_name: 'Browser Participant', role: 'reviewer' },
     category: 'chat', text, recipient_identities: [],
   };

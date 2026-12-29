@@ -1,4 +1,4 @@
-import { fixtureAddress } from './fixtures/principal.mjs';
+import { ROOM_AGENT_ID, fixtureAddress } from './fixtures/principal.mjs';
 import test, { before, after } from 'node:test';
 import { JSDOM } from 'jsdom';
 import assert from 'node:assert/strict';
@@ -18,7 +18,7 @@ after(() => {
  browser.window.close();
 });
 const ID='01jz6y7n8p9q0r1s2t3v4w5x6y';
-const room={version:2,room_id:ID,room_name:'Room',identity_name:`cowork-room-${ID}`,identity_cid:'cid',mission:{goal:'Goal',briefing:'Brief',briefing_version:1},role_briefings:{},rest_roles:[],command_grants:[],role_command_grants:[],anonymous:false,quiet_membership:false,membership_epoch:0,state:'provisioning',invites:[],seats:[],created_at:'2026-08-02T10:11:12.345Z'};
+const room={version:2,room_id:ID,room_name:'Room',identity_name:`cowork-room-${ID}`,identity_cid: 'cid', identity_agent_id: ROOM_AGENT_ID,mission:{goal:'Goal',briefing:'Brief',briefing_version:1},role_briefings:{},rest_roles:[],command_grants:[],role_command_grants:[],anonymous:false,quiet_membership:false,membership_epoch:0,state:'provisioning',invites:[],seats:[],created_at:'2026-08-02T10:11:12.345Z'};
 function fixture(t,options={}) { const path=mkdtempSync('/tmp/cwr-');t.after(()=>rmSync(path,{recursive:true,force:true}));return new CoworkStore(path,options); }
 test('only committed room writes wake subscribers; listeners cannot fail persistence',async t=>{
  const store=fixture(t);const events=[];

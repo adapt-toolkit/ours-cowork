@@ -95,9 +95,9 @@ export class RoomOwnerLedger {
     }
     try {
       const stat = this.fs.fstatSync(fd);
-      if (!stat.isFile() || stat.nlink !== 1 || (stat.mode & 0o777) !== FILE_MODE || stat.size > 4096
+      if (!stat.isFile() || stat.nlink !== 1 || stat.size > 4096
         || (typeof process.getuid === 'function' && stat.uid !== process.getuid())) {
-        throw new Error('room owner record must be a private 0600 single-link regular file');
+        throw new Error('room owner record must be a single-link regular file owned by the current user');
       }
       const value = JSON.parse(this.fs.readFileSync(fd, 'utf8')) as OwnerRecord;
       if (value.version !== 1 || value.room_id !== roomId
@@ -119,16 +119,16 @@ export class RoomOwnerLedger {
     this.fsync(this.stateDir);
   }
 
-  /** Fail closed on anything but a private owned directory; absent is empty. */
+  /** Fail closed on anything but a directory owned by the current user; absent is empty. */
   private checkDirectory(): boolean {
     let stat: nodeFs.Stats;
     try { stat = this.fs.lstatSync(this.directory); } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
       throw error;
     }
-    if (!stat.isDirectory() || stat.isSymbolicLink() || (stat.mode & 0o077) !== 0
+    if (!stat.isDirectory() || stat.isSymbolicLink()
       || (typeof process.getuid === 'function' && stat.uid !== process.getuid())) {
-      throw new Error('room owner state must be private and owned by the current user');
+      throw new Error('room owner state must be a directory owned by the current user');
     }
     return true;
   }

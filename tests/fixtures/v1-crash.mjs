@@ -32,9 +32,9 @@ writeFileSync(coworkConfig, JSON.stringify({version: 1, stateDir: coworkState, r
 const coworkEnv = {...cleanEnv, HOME: state, OURS_COWORK_CONFIG: coworkConfig,
   OURS_DAEMON_URL: endpoint, OURS_DAEMON_ID: instanceId, OURS_DAEMON_CREDENTIAL_PATH: credentialPath};
 const bindings = () => JSON.parse(readFileSync(join(daemonState, 'bindings.json'), 'utf8'));
-const owner = name => bindings().externalLeases.find(row => row.identity === name)?.token;
-const defaults = name => ({name, bio: 'Local lifecycle fixture', exposeLocal: false, localAutoAccept: true});
-let broker, daemon, controller, observer, sibling, coworkStarted = false, room, rootCid, siblingCid;
+const owner = id => bindings().externalLeases.find(row => row.agentId === id)?.token;
+const defaults = (name, type = 'agent') => ({name, type, bio: 'Local lifecycle fixture'});
+let broker, daemon, controller, observer, sibling, coworkStarted = false, room, observerAddress, siblingAddress;
 const pass = label => console.log(`PASS ${mode}: ${label}`);
 async function cli(args) {
   const body = JSON.parse(await command([CLI, '--json', ...args], coworkEnv, ROOT, 180000));
@@ -81,13 +81,13 @@ async function checkRecovery(previousOwner, start = true) {
   if (start) { await cli(['start']); coworkStarted = true; }
   await cli(['room', 'invite', room.room_id, '--mode', 'public', '--role', 'reviewer', '--min-accepts', '1']);
   const rows = await observer.listIdentities();
-  assert.equal(rows.find(row => row.name === room.identity_name)?.cid, room.identity_cid);
-  assert.equal(rows.find(row => row.name === 'CrashFixtureRoot')?.cid, rootCid);
-  assert.equal((await sibling.currentIdentity()).cid, siblingCid);
+  assert.equal(rows.find(row => row.name === room.identity_name)?.principalCid, room.identity_cid);
+  assert.equal(rows.find(row => `${row.id}@${row.principalCid}` === observerAddress)?.name, 'CrashFixtureObserver');
+  assert.equal((await sibling.currentIdentity()).address, siblingAddress);
   assert(bindings().retired.includes(previousOwner), 'Predecessor must be retired');
-  assert(owner(room.identity_name), 'Restored room must have an owner');
-  assert.notEqual(owner(room.identity_name), previousOwner, 'New worker must have a fresh owner');
-  pass('ordinary room operation succeeds with permanent CID, fresh owner and untouched sibling/root');
+  assert(owner(room.identity_agent_id), 'Restored room must have an owner');
+  assert.notEqual(owner(room.identity_agent_id), previousOwner, 'New worker must have a fresh owner');
+  pass('ordinary room operation succeeds with permanent CID, fresh owner and untouched sibling and observer');
 }
 // Only fixture-owned cowork terminal records are read. No product receives this path.
 function terminalRecord(previousOwner) {
@@ -108,7 +108,7 @@ async function savedEvent(previousOwner, current) {
   assert.equal(saved.record.selection.endpoint, endpoint);
   assert.equal(saved.record.selection.expectedInstanceId, instanceId);
   assert.equal(saved.record.selection.credentialPath, credentialPath);
-  assert.equal(owner(room.identity_name), previousOwner, 'Offline daemon state must still protect predecessor before delivery');
+  assert.equal(owner(room.identity_agent_id), previousOwner, 'Offline daemon state must still protect predecessor before delivery');
   return saved;
 }
 const watchdog = setTimeout(() => {
@@ -121,13 +121,13 @@ try {
   await startDaemon();
   const attach = () => attachOursClient({endpoint, expectedInstanceId: instanceId, credentialPath, sessionMode: 'external', leaseToken: randomUUID(), env: {}});
   observer = await attach();
-  await observer.createRootIdentity({...defaults('CrashFixtureRoot'), skipIfRootExists: false});
-  rootCid = (await observer.currentIdentity()).cid;
+  await observer.createIdentity(defaults('CrashFixtureObserver', 'application'));
+  observerAddress = (await observer.currentIdentity()).address;
   sibling = await attach(); await sibling.createTemporaryIdentity(defaults('LiveCrashSibling'));
-  siblingCid = (await sibling.currentIdentity()).cid;
+  siblingAddress = (await sibling.currentIdentity()).address;
   const first = await startController();
   room = await cli(['room', 'create', '--name', 'Crash continuity room', '--goal', 'Exact existing lifecycle', '--briefing', 'Local only']);
-  const originalOwner = owner(room.identity_name); assert(originalOwner);
+  const originalOwner = owner(room.identity_agent_id); assert(originalOwner);
   pass('actual built worker hosts room under its external owner');
   if (mode === 'worker') {
     await killWorker(first);
@@ -139,7 +139,7 @@ try {
     first.child.kill('SIGKILL');
     assert.equal((await first.exited).signal, 'SIGKILL');
     coworkStarted = false;
-    await waitFor(() => bindings().retired.includes(originalOwner) && !owner(room.identity_name), 'surviving worker SessionEnd cleanup after parent IPC loss', 45000);
+    await waitFor(() => bindings().retired.includes(originalOwner) && !owner(room.identity_agent_id), 'surviving worker SessionEnd cleanup after parent IPC loss', 45000);
     await waitFor(() => !existsSync(join(coworkState, 'daemon.lock')), 'surviving worker awaited shutdown releases cowork lock');
     pass('original live worker handles parent IPC loss and retires its exact owner');
     await checkRecovery(originalOwner);
@@ -161,7 +161,7 @@ try {
     await waitFor(() => !existsSync(join(coworkState, 'daemon.lock')), 'intermediate normal cowork stop');
     await waitFor(() => !existsSync(join(coworkState, 'owner-terminal')) || readdirSync(join(coworkState, 'owner-terminal')).every(name => !name.endsWith('.json')), 'intermediate terminal deliveries acknowledged');
     const second = await startController();
-    const secondOwner = owner(room.identity_name); assert(secondOwner);
+    const secondOwner = owner(room.identity_agent_id); assert(secondOwner);
     assert.notEqual(secondOwner, originalOwner);
     await stopProcess(daemon, 'SIGKILL');
     await killWorker(second);
@@ -171,7 +171,7 @@ try {
     assert.deepEqual(readFileSync(retained.path), retained.bytes, 'Terminal event must survive reporting-process loss');
     await startDaemon();
     assert.deepEqual(readFileSync(retained.path), retained.bytes, 'Daemon return must not rewrite a saved event');
-    assert.equal(owner(room.identity_name), secondOwner, 'No surviving reporter exists before ordinary launch replay');
+    assert.equal(owner(room.identity_agent_id), secondOwner, 'No surviving reporter exists before ordinary launch replay');
     const eventHash = createHash('sha256').update(retained.bytes).digest('hex');
     await checkRecovery(secondOwner);
     assert(!terminalRecord(secondOwner), 'Ordinary startup must acknowledge/remove replayed event');

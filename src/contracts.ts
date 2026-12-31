@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 
 import { z } from 'zod';
+import { isAgentId } from '@ours.network/sdk/agents';
+import { IdentityAddressSchema } from './address-schema.ts';
 import { ConsumerCommandNameSchema, StoredConsumerDefinitionSchema } from './consumer-commands.ts';
 import { RUNTIME_COMMAND_NAMES } from './command-names.ts';
 import { ThreadRootSchema, ThreadScopeSchema } from './thread-contracts.ts';
@@ -38,9 +40,6 @@ export const LowerCrockfordUlidSchema = z.string().regex(
   'must be a 26-character lowercase Crockford ULID',
 );
 
-export const ContainerIdSchema = z.string().regex(/^[0-9a-f]{64}$/i, 'must be a 64-character hexadecimal CID')
-  .transform((value) => value.toUpperCase());
-
 export const RuntimeCommandNameSchema = z.union([z.enum(RUNTIME_COMMAND_NAMES), ConsumerCommandNameSchema]);
 
 /** Grant selectors are separate from concrete command invocation names. */
@@ -51,7 +50,7 @@ export const RuntimeCommandGrantPatternSchema = z.union([
 ]);
 
 export const RuntimeCommandGrantSchema = z.object({
-  caller_cid: ContainerIdSchema,
+  caller_cid: IdentityAddressSchema,
   command: RuntimeCommandGrantPatternSchema,
 }).strict();
 
@@ -96,11 +95,11 @@ export const RoomNameSchema = z.string()
   });
 
 /** Authenticated identity prefix for a named Cowork room. */
-export const ROOM_IDENTITY_PREFIX = 'ours-cowork:';
+export const ROOM_IDENTITY_PREFIX = 'cowork:';
 export const MAX_ROOM_IDENTITY_TITLE_CHARACTERS =
   MAX_ROOM_IDENTITY_NAME_CHARACTERS - Array.from(ROOM_IDENTITY_PREFIX).length;
 const SDK_IDENTITY_NAME_FORBIDDEN = /[\\/\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u;
-const SDK_IDENTITY_NAME_RESERVED = new Set(['.', '..', 'contact-book', 'root.json', 'bindings.json']);
+const SDK_IDENTITY_NAME_RESERVED = new Set(['.', '..']);
 
 /** Cowork-side refusal used before loading the daemon SDK into the supervisor. */
 export class CoworkIdentityNameError extends Error {
@@ -112,7 +111,7 @@ export class CoworkIdentityNameError extends Error {
   }
 }
 
-/** Mirror the SDK 3.5 identity-name contract before crossing a durable boundary. */
+/** Mirror the SDK identity-name contract before crossing a durable boundary. */
 export function sdkIdentityNameError(identityName: string): string | undefined {
   const length = Array.from(identityName).length;
   if (length < 1 || length > MAX_ROOM_IDENTITY_NAME_CHARACTERS) {
@@ -196,7 +195,7 @@ export const InviteStateSchema = z.enum([
 export const RelayStatusSchema = z.enum(['queued', 'send_failed']);
 
 const SeatV1Schema = z.object({
-  identity: NonEmptyStringSchema,
+  identity: IdentityAddressSchema,
   display_name: NonEmptyStringSchema,
   role: RoleSchema,
   invite_id: NonEmptyStringSchema,
@@ -204,8 +203,10 @@ const SeatV1Schema = z.object({
 }).strict();
 
 export const SeatSchema = z.object({
-  identity: NonEmptyStringSchema,
+  identity: IdentityAddressSchema,
   display_name: NonEmptyStringSchema,
+  /** The member's permanent principal name: the second half of its label. */
+  principal_name: NonEmptyStringSchema.optional(),
   role: RoleSchema,
   invite_id: NonEmptyStringSchema,
   accepted_at: Rfc3339Schema.optional(),
@@ -283,7 +284,7 @@ export const RoomInviteSchema = z.object({
   mode: InviteModeSchema,
   role: RoleSchema,
   min_accepts: PositiveSafeIntegerSchema,
-  accepted_cids: z.array(NonEmptyStringSchema),
+  accepted_cids: z.array(IdentityAddressSchema),
   state: InviteStateSchema,
   recovery_of: NonEmptyStringSchema.optional(),
   recovery_confirmed: z.boolean().optional(),
@@ -367,6 +368,7 @@ interface RoomLineageView {
   room_name?: string;
   identity_name: string;
   identity_cid: string;
+  identity_agent_id: string;
   state: z.infer<typeof RoomStateSchema>;
   status?: string;
   invites: z.infer<typeof RoomInviteSchema>[];
@@ -388,6 +390,13 @@ function refineRoomLineage(room: RoomLineageView, context: z.RefinementCtx): voi
       code: z.ZodIssueCode.custom,
       path: ['identity_cid'],
       message: 'empty identity_cid is reserved for the exact packet_pending provisioning sentinel',
+    });
+  }
+  if ((room.identity_cid === '') !== (room.identity_agent_id === '')) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['identity_agent_id'],
+      message: 'identity_agent_id and identity_cid are recorded together',
     });
   }
   if (room.identity_cid !== '' && room.status === 'packet_pending') {
@@ -456,6 +465,8 @@ const RoomCommonShape = {
   room_id: LowerCrockfordUlidSchema,
   identity_name: NonEmptyStringSchema,
   identity_cid: z.string(),
+  /** The room agent's permanent ID; together with identity_cid it is the room's address. */
+  identity_agent_id: z.string().refine((id) => id === '' || isAgentId(id), 'must be an agent ID'),
   state: RoomStateSchema,
   activation_requirements: ActivationRequirementsSchema.optional(),
   status: NonEmptyStringSchema.optional(),
@@ -513,7 +524,7 @@ const CurrentRoomSchema = z.object({
   lifecycle_request: z.object({
     request_id: z.string().min(1).max(256),
     command: z.enum(['room.close', 'room.delete']),
-    caller_cid: ContainerIdSchema,
+    caller_cid: IdentityAddressSchema,
     accepted_at: Rfc3339Schema,
     state: z.enum(['pending', 'failed', 'completed']),
     error: z.literal('lifecycle_failed').optional(),
@@ -555,7 +566,7 @@ const CurrentRoomSchema = z.object({
         context.addIssue({
           code: z.ZodIssueCode.custom,
           path: ['seats', index, 'identity'],
-          message: 'at most one pending or active seat may exist per CID',
+          message: 'at most one pending or active seat may exist per address',
         });
       }
       authorizedCids.add(seat.identity);
@@ -599,7 +610,7 @@ const CurrentRoomSchema = z.object({
       context.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['command_grants', index],
-        message: 'runtime command grants must be unique by caller CID and command',
+        message: 'runtime command grants must be unique by caller address and command',
       });
     }
     seenCommandGrants.add(key);
@@ -721,7 +732,7 @@ export const AcceptExternalInviteInputSchema = z.object({
     (value) => Buffer.byteLength(value, 'utf8') <= MAX_EXTERNAL_INVITE_BYTES,
     `invite input must be at most ${MAX_EXTERNAL_INVITE_BYTES} UTF-8 bytes`,
   ),
-  expected_cid: ContainerIdSchema.optional(),
+  expected_cid: IdentityAddressSchema.optional(),
 }).strict();
 
 /** Public runtime-command inputs are deliberately smaller than operator APIs. */
@@ -754,7 +765,7 @@ export const RuntimeCommandAuditSchema = z.object({
 }).strict();
 
 export const AuthorSnapshotSchema = z.object({
-  identity: NonEmptyStringSchema,
+  identity: IdentityAddressSchema,
   display_name: NonEmptyStringSchema,
   role: RoleSchema,
 }).strict();
@@ -804,7 +815,7 @@ const MessageShape = {
   briefing_version: PositiveSafeIntegerSchema.optional(),
   membership: MembershipNoticeSchema.optional(),
   text: MessageTextSchema,
-  recipient_identities: z.array(NonEmptyStringSchema).superRefine((identities, context) => {
+  recipient_identities: z.array(IdentityAddressSchema).superRefine((identities, context) => {
     const seen = new Set<string>();
     for (const [index, identity] of identities.entries()) {
       if (seen.has(identity)) {
@@ -828,7 +839,7 @@ const RelayIntentShape = {
   kind: z.literal('relay_intent'),
   message_id: LowerCrockfordUlidSchema.optional(),
   file_id: LowerCrockfordUlidSchema.optional(),
-  recipient_identity: NonEmptyStringSchema,
+  recipient_identity: IdentityAddressSchema,
 } as const;
 
 /** A relay intent may terminate without a send when delivery is unavailable. */
@@ -844,7 +855,7 @@ const RelayResultShape = {
   intent_record_id: NonEmptyStringSchema,
   message_id: LowerCrockfordUlidSchema.optional(),
   file_id: LowerCrockfordUlidSchema.optional(),
-  recipient_identity: NonEmptyStringSchema,
+  recipient_identity: IdentityAddressSchema,
   status: RelayResultStatusSchema,
   wire_id: NonEmptyStringSchema.optional(),
   metadata_wire_id: NonEmptyStringSchema.optional(),
@@ -860,7 +871,7 @@ const FileShape = {
   size: z.number().int().nonnegative().max(MAX_FILE_BYTES),
   sha256: z.string().regex(/^[0-9a-f]{64}$/),
   data_base64: z.string(),
-  recipient_identities: z.array(NonEmptyStringSchema).superRefine((identities, context) => {
+  recipient_identities: z.array(IdentityAddressSchema).superRefine((identities, context) => {
     const seen = new Set<string>();
     for (const [index, identity] of identities.entries()) {
       if (seen.has(identity)) {
@@ -884,7 +895,7 @@ const IntakeRejectionShape = {
   source_msg_id: z.number().int().nonnegative().safe().optional(),
   source_file_id: z.number().int().nonnegative().safe().optional(),
   source_wire_id: NonEmptyStringSchema,
-  sender_identity: NonEmptyStringSchema,
+  sender_identity: IdentityAddressSchema,
   sender_participant_id: LowerCrockfordUlidSchema,
   fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
   error: z.enum(['reply_target_unavailable', 'thread_files_unsupported']),
@@ -897,7 +908,7 @@ const MembershipIntentShape = {
   kind: z.literal('membership_intent'),
   action: z.enum(['remove']),
   participant_id: LowerCrockfordUlidSchema,
-  recipient_identity: NonEmptyStringSchema,
+  recipient_identity: IdentityAddressSchema,
   role: RoleSchema,
   alias: NonEmptyStringSchema.optional(),
   epoch: PositiveSafeIntegerSchema,
@@ -917,13 +928,13 @@ const MembershipResultShape = {
 
 const CloseNoticeIntentShape = {
   kind: z.literal('close_notice_intent'),
-  recipient_identity: NonEmptyStringSchema,
+  recipient_identity: IdentityAddressSchema,
 } as const;
 
 const CloseNoticeResultShape = {
   kind: z.literal('close_notice_result'),
   intent_record_id: NonEmptyStringSchema,
-  recipient_identity: NonEmptyStringSchema,
+  recipient_identity: IdentityAddressSchema,
   status: RelayStatusSchema,
   notified: z.boolean(),
   key_material_retained: z.literal(true),

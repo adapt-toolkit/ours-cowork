@@ -1,3 +1,4 @@
+import { agentId, ROOM_AGENT_ID } from './fixtures/principal.mjs';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -17,9 +18,10 @@ import { SharedOursHost } from '../src/ours-runtime.ts';
 import { StartThreadInputSchema } from '../src/thread-contracts.ts';
 
 const ROOM_ID = '01jz6y7n8p9q0r1s2t3v4w5x6y';
-const IDENTITY = 'ours-cowork:Room 01jz6y7n';
-const NAMED_IDENTITY = 'ours-cowork:Release room';
+const IDENTITY = 'cowork:Room 01jz6y7n';
+const NAMED_IDENTITY = 'cowork:Release room';
 const CID = 'AB'.repeat(32);
+const ROOM = { id: ROOM_AGENT_ID, name: IDENTITY, principalCid: CID }, ADDRESS = `${ROOM_AGENT_ID}@${CID}`;
 const MESSAGE_WIRE = 'core-message-wire-in';
 const SECOND_MESSAGE_WIRE = 'core-message-wire-second';
 const FILE_WIRE = '22'.repeat(32);
@@ -37,7 +39,7 @@ class FakeClient {
   files = [];
   bytes = new Map();
   calls = [];
-  chooseResult = { name: IDENTITY, cid: CID, switchedFrom: null };
+  chooseResult = { ...ROOM, address: ADDRESS, switchedFrom: null };
   chooseFailure;
   registeredCommands = [];
   createFailure;
@@ -51,7 +53,7 @@ class FakeClient {
   async createIdentity(input) {
     this.calls.push(['createIdentity', input]);
     if (this.createFailure) throw this.createFailure;
-    return { info: { cid: CID } };
+    return { info: { id: ROOM_AGENT_ID, name: input.name, principalCid: CID, address: ADDRESS } };
   }
 
   async listContacts() {
@@ -156,12 +158,12 @@ class FakeClient {
 
   async addContact(input) {
     this.calls.push(['addContact', structuredClone(input)]);
-    return { cid: CID, display: 'Peer' };
+    return { address: `${agentId('peer')}@${CID}`, agentName: 'peer', contactName: 'Peer', agentId: agentId('peer') };
   }
 
   async removeContact(input) {
     this.calls.push(['removeContact', structuredClone(input)]);
-    return { name: 'Peer', cid: input.contact, notified: true };
+    return { name: 'Peer', address: input.address, notified: true };
   }
 
   async removeIdentity(input) { this.calls.push(['removeIdentity', structuredClone(input)]); }
@@ -179,7 +181,7 @@ test('room packet single-flights typed lease recovery and retries only rejected 
     if (rejected-- > 0) throw Object.assign(new Error('lost lease'), { code: 'NOT_BOUND' });
     return { kind: 'sent', wireId: MESSAGE_OUT_WIRE };
   };
-  const packet = new SdkRoomPacket(IDENTITY, CID, client);
+  const packet = new SdkRoomPacket(ROOM, client);
   const results = await Promise.all([
     packet.send(CID, 'one'),
     packet.send(CID, 'two'),
@@ -191,9 +193,9 @@ test('room packet single-flights typed lease recovery and retries only rejected 
 
 test('room packet fails CID mismatch immediately without retry or operation replay', async () => {
   const client = blankClient();
-  client.chooseResult = { name: IDENTITY, cid: 'CD'.repeat(32), switchedFrom: null };
+  client.chooseResult = { name: IDENTITY, principalCid: 'CD'.repeat(32), switchedFrom: null };
   client.sendMessage = async () => { throw Object.assign(new Error('lost lease'), { code: 'BINDING_REASSIGNED' }); };
-  const packet = new SdkRoomPacket(IDENTITY, CID, client, { sleep: async () => assert.fail('must not back off') });
+  const packet = new SdkRoomPacket(ROOM, client, { sleep: async () => assert.fail('must not back off') });
   await assert.rejects(packet.send(CID, 'unsafe'), RoomIdentityMismatchError);
   assert.equal(client.calls.filter(([name]) => name === 'chooseIdentity').length, 1);
 });
@@ -206,11 +208,11 @@ test('room packet never force-binds or replays when a competing live session own
     throw Object.assign(new Error('lost lease'), { code: 'NOT_BOUND' });
   };
   client.chooseFailure = Object.assign(new Error('owned elsewhere'), { code: 'BOUND_ELSEWHERE' });
-  const packet = new SdkRoomPacket(IDENTITY, CID, client);
+  const packet = new SdkRoomPacket(ROOM, client);
   await assert.rejects(packet.send(CID, 'do not steal'), (error) => error.code === 'BOUND_ELSEWHERE');
   assert.equal(sends, 1);
   assert.deepEqual(client.calls.filter(([name]) => name === 'chooseIdentity'), [
-    ['chooseIdentity', { name: IDENTITY, force: false }],
+    ['chooseIdentity', { id: ROOM_AGENT_ID, force: false }],
   ]);
 });
 
@@ -224,7 +226,7 @@ test('room packet retries explicitly transient rebind transport errors with boun
     return client.chooseResult;
   };
   const delays = [];
-  const packet = new SdkRoomPacket(IDENTITY, CID, client, {
+  const packet = new SdkRoomPacket(ROOM, client, {
     sleep: async (ms) => { delays.push(ms); }, random: () => 0.5,
   });
   assert.equal((await packet.rebind()).status, 'rebound');
@@ -242,14 +244,14 @@ test('contact-only reconciliation also auto-recovers a lost lease without recurs
     }
     return original();
   };
-  const packet = new SdkRoomPacket(IDENTITY, CID, client);
+  const packet = new SdkRoomPacket(ROOM, client);
   await packet.refreshContacts();
   assert.equal(client.calls.filter(([name]) => name === 'chooseIdentity').length, 1);
 });
 
 test('SDK room packet maps message/file/reply state and uses only typed public operations', async () => {
   const client = blankClient();
-  client.contacts = [{ name: 'Peer', container_id: CID }];
+  client.contacts = [{ name: 'Peer', address: CID }];
   client.origins = {
     [CID]: 'invite-1',
   };
@@ -257,7 +259,7 @@ test('SDK room packet maps message/file/reply state and uses only typed public o
   client.messages = [{
     seq: 1,
     msg_id: 7,
-    from: { id: CID, name: 'Peer' },
+    from: { id: CID, name: 'Peer', identity: 'peer', address: `${agentId('peer')}@${CID}` }, peer_agent_id: agentId('peer'),
     occurred_at_ms: Date.parse('2026-08-15T08:00:00Z'),
     date: '2026-08-15T08:00:00+00:00',
     encryption: 'e2e',
@@ -276,7 +278,7 @@ test('SDK room packet maps message/file/reply state and uses only typed public o
     seq: 2,
     file_id: 9,
     wire_id: FILE_WIRE,
-    from: { id: CID, name: 'Peer' },
+    from: { id: CID, name: 'Peer', identity: 'peer', address: `${agentId('peer')}@${CID}` }, peer_agent_id: agentId('peer'),
     peer: { id: CID, name: 'Peer' },
     direction: 'in',
     filename: 'proof.bin',
@@ -297,7 +299,7 @@ test('SDK room packet maps message/file/reply state and uses only typed public o
   }];
   client.bytes.set(FILE_WIRE, bytes);
 
-  const packet = new SdkRoomPacket(IDENTITY, CID, client);
+  const packet = new SdkRoomPacket(ROOM, client);
   await packet.refresh();
 
   assert.equal(packet.supportsInviteProvenance, true);
@@ -308,7 +310,7 @@ test('SDK room packet maps message/file/reply state and uses only typed public o
   assert.deepEqual(packet.listInvites(), [{ invite_id: 'invite-1', mode: 'one_time' }]);
   assert.deepEqual(await packet.listUnreadMessages(32), [{
     msg_id: 7,
-    sender_id: CID,
+    sender_id: `${agentId('peer')}@${CID}`,
     sender_name: 'Peer',
     text: 'reply body',
     date: '2026-08-15T08:00:00.000Z',
@@ -318,7 +320,7 @@ test('SDK room packet maps message/file/reply state and uses only typed public o
   const unreadFiles = await packet.listUnreadFiles(32);
   assert.deepEqual(unreadFiles, [{
     file_id: 9,
-    sender_id: CID,
+    sender_id: `${agentId('peer')}@${CID}`,
     sender_name: 'Peer',
     filename: 'proof.bin',
     mime: 'application/octet-stream',
@@ -341,10 +343,10 @@ test('SDK room packet maps message/file/reply state and uses only typed public o
     CID, 'proof.bin', 'application/octet-stream', Buffer.from([4, 5]), { wire_id: PARENT_FILE_WIRE },
   ), { status: 'queued', wire_id: FILE_OUT_WIRE });
   assert.deepEqual(client.calls.find(([name]) => name === 'sendMessage'), ['sendMessage', {
-    contact: CID, text: 'hello', reply_to_wire_id: PARENT_WIRE, reply_to_sentence: 3,
+    address: CID, text: 'hello', reply_to_wire_id: PARENT_WIRE, reply_to_sentence: 3,
   }]);
   assert.deepEqual(client.calls.find(([name]) => name === 'sendFile'), ['sendFile', {
-    contact: CID,
+    address: CID,
     data_base64: 'BAU=',
     filename: 'proof.bin',
     mime: 'application/octet-stream',
@@ -352,12 +354,26 @@ test('SDK room packet maps message/file/reply state and uses only typed public o
   }]);
 });
 
+test('SDK routing refusals settle text and file relays without retrying a missing address', async () => {
+  const client = blankClient();
+  const packet = new SdkRoomPacket(ROOM, client);
+  const target = `${agentId('peer')}@${CID}`;
+  client.sendMessage = async () => { throw new OursError('NOT_A_CONTACT', 'remote peer was removed'); };
+  client.sendFile = async () => { throw new OursError('NO_SUCH_CONTACT', 'local peer is unavailable'); };
+  assert.deepEqual(await packet.send(target, 'message'), { status: 'send_failed' });
+  assert.deepEqual(await packet.sendFile(target, 'proof.bin', 'application/octet-stream', Buffer.from([1])),
+    { status: 'send_failed' });
+  const uncertain = new Error('SDK connection lost');
+  client.sendMessage = async () => { throw uncertain; };
+  await assert.rejects(packet.send(target, 'message'), (error) => error === uncertain);
+});
+
 test('SDK room packet promotes an older raced message through intake before acknowledging the expected row', async () => {
   const client = blankClient();
   client.messages = [7, 8].map((msg_id, index) => ({
     seq: index + 1,
     msg_id,
-    from: { id: CID, name: 'Peer' },
+    from: { id: CID, name: 'Peer', identity: 'peer', address: `${agentId('peer')}@${CID}` }, peer_agent_id: agentId('peer'),
     occurred_at_ms: Date.parse('2026-08-15T08:00:00Z') + index,
     date: '2026-08-15T08:00:00Z',
     encryption: 'e2e',
@@ -372,7 +388,7 @@ test('SDK room packet promotes an older raced message through intake before ackn
     body: `message ${message.msg_id}`, transport: 'double_ratchet', delivery_state: null,
     human_read_at_ms: null,
   });
-  const packet = new SdkRoomPacket(IDENTITY, CID, client);
+  const packet = new SdkRoomPacket(ROOM, client);
   const [expected] = await packet.listUnreadMessages(32);
   assert.equal(expected.msg_id, 8);
   client.messages[0].status = 'unread';
@@ -400,7 +416,7 @@ test('SDK room packet publishes only the bounded membership commands and keeps h
     }
     return registerCommands(commands);
   };
-  const packet = new SdkRoomPacket(IDENTITY, CID, client);
+  const packet = new SdkRoomPacket(ROOM, client);
   const handlers = {
     startThread: async () => ({ ok: true }),
     listMembers: async () => ({ ok: true }),
@@ -426,7 +442,7 @@ test('SDK room packet publishes only the bounded membership commands and keeps h
 
 test('start_thread catalog and server schema accept the same Unicode topic boundaries', async () => {
   const client = blankClient();
-  const packet = new SdkRoomPacket(IDENTITY, CID, client);
+  const packet = new SdkRoomPacket(ROOM, client);
   const contexts = [];
   const handlers = {
     startThread: async (input, context) => {
@@ -462,7 +478,7 @@ test('start_thread catalog and server schema accept the same Unicode topic bound
     assert.equal(validate(input), expected, `${label}: catalog`);
     assert.equal(StartThreadInputSchema.safeParse(input).success, expected, `${label}: server`);
   }
-  const context = Object.freeze({ sender_cid: CID, sender_name: 'Peer', request_wire_id: 'wire-command' });
+  const context = Object.freeze({ sender_cid: CID, sender_agent_id: agentId('peer'), sender_name: 'Peer', request_wire_id: 'wire-command' });
   assert.deepEqual(await command.handler({ ...base, topic: ' Review ' }, context), {
     ok: true, normalized_topic: 'Review',
   });
@@ -472,11 +488,11 @@ test('start_thread catalog and server schema accept the same Unicode topic bound
 test('SDK room packet drains typed rows without exposing them as chat or losing a raced text row', async () => {
   const client = blankClient();
   const command = {
-    seq: 1, msg_id: 7, from: { id: CID, name: 'Peer' }, status: 'unread',
+    seq: 1, msg_id: 7, from: { id: CID, name: 'Peer', identity: 'peer', address: `${agentId('peer')}@${CID}` }, peer_agent_id: agentId('peer'), status: 'unread',
     inbox_state: 'unread', wire_id: 'wire-command', message_kind: 'command',
   };
   const text = {
-    seq: 2, msg_id: 8, from: { id: CID, name: 'Peer' }, status: 'unread',
+    seq: 2, msg_id: 8, from: { id: CID, name: 'Peer', identity: 'peer', address: `${agentId('peer')}@${CID}` }, peer_agent_id: agentId('peer'), status: 'unread',
     inbox_state: 'unread', wire_id: SECOND_MESSAGE_WIRE, message_kind: 'text',
     date: '2026-08-15T08:00:00Z', occurred_at_ms: Date.parse('2026-08-15T08:00:00Z'),
     reply_to: null,
@@ -486,7 +502,7 @@ test('SDK room packet drains typed rows without exposing them as chat or losing 
     ...text, peer: text.from, direction: 'in', text: 'raced text', body: 'raced text',
     date: '2026-08-15T08:00:00Z', reply_to: null,
   });
-  const packet = new SdkRoomPacket(IDENTITY, CID, client);
+  const packet = new SdkRoomPacket(ROOM, client);
   assert.deepEqual(await packet.listUnreadMessages(32), []);
 
   const listIncomingMessages = client.listIncomingMessages.bind(client);
@@ -509,7 +525,7 @@ test('SDK room packet drains typed rows without exposing them as chat or losing 
   assert.deepEqual(unexpected, []);
   assert.equal(client.calls.filter(([name]) => name === 'chooseIdentity').length, 1);
   assert.deepEqual(await packet.listUnreadMessages(32), [{
-    msg_id: 8, sender_id: CID, sender_name: 'Peer', text: 'raced text',
+    msg_id: 8, sender_id: `${agentId('peer')}@${CID}`, sender_name: 'Peer', text: 'raced text',
     date: '2026-08-15T08:00:00.000Z', wire_id: SECOND_MESSAGE_WIRE, reply_to: null,
   }]);
   assert.equal(text.status, 'unread');
@@ -541,7 +557,7 @@ test('SDK room packet stops a text snapshot at the first typed ordering barrier'
     { seq: 3, msg_id: 9, wire_id: SECOND_MESSAGE_WIRE, message_kind: 'text', body: 'after command' },
   ].map((row) => ({
     ...row,
-    from: { id: CID, name: 'Peer' },
+    from: { id: CID, name: 'Peer', identity: 'peer', address: `${agentId('peer')}@${CID}` }, peer_agent_id: agentId('peer'),
     status: 'unread', inbox_state: 'unread', encryption: 'e2e', reply_to: null,
     date: '2026-08-15T08:00:00Z', occurred_at_ms: Date.parse('2026-08-15T08:00:00Z') + row.seq,
   }));
@@ -552,7 +568,7 @@ test('SDK room packet stops a text snapshot at the first typed ordering barrier'
       transport: 'double_ratchet', delivery_state: null, human_read_at_ms: null,
     });
   }
-  const packet = new SdkRoomPacket(IDENTITY, CID, client);
+  const packet = new SdkRoomPacket(ROOM, client);
   const first = await packet.listUnreadMessages(32);
   assert.deepEqual(first.map((item) => item.text), ['before command']);
   await packet.acknowledgeMessage(first[0], async () => assert.fail('the oldest text must be exact'));
@@ -569,59 +585,50 @@ test('SDK room packet stops a text snapshot at the first typed ordering barrier'
 
 test('SDK room packet treats an empty message acknowledgement as an already-read expected row', async () => {
   const client = blankClient();
-  const packet = new SdkRoomPacket(IDENTITY, CID, client);
+  const packet = new SdkRoomPacket(ROOM, client);
   await packet.acknowledgeMessage({
-    msg_id: 9, sender_id: CID, sender_name: 'Peer', text: 'durable',
+    msg_id: 9, sender_id: `${agentId('peer')}@${CID}`, sender_name: 'Peer', text: 'durable',
     date: '2026-08-15T08:00:00.000Z', wire_id: MESSAGE_WIRE, reply_to: null,
   }, async () => assert.fail('an empty response has no promoted row'));
   assert.deepEqual(client.calls, [['getMessages', { limit: 1 }]]);
 });
 
-test('SDK room packet preserves queued deferred sends and accepted introduced wire IDs', async () => {
+test('SDK room packet reports a refused send without a relay wire ID', async () => {
   const client = blankClient();
-  const packet = new SdkRoomPacket(IDENTITY, CID, client);
-  client.sendMessage = async () => ({ kind: 'deferred', wireId: MESSAGE_OUT_WIRE, queued: 1 });
-  assert.deepEqual(await packet.send(CID, 'queued'), {
-    status: 'queued', wire_id: MESSAGE_OUT_WIRE,
-  });
-  client.sendMessage = async () => ({
-    kind: 'introduced', text: 'introduced', wireId: MESSAGE_OUT_WIRE,
-    wire_id: MESSAGE_OUT_WIRE, sent: true, history_stored: false,
-  });
-  assert.deepEqual(await packet.send(CID, 'introduced'), {
-    status: 'queued', wire_id: MESSAGE_OUT_WIRE,
-  });
+  const packet = new SdkRoomPacket(ROOM, client);
+  client.sendMessage = async () => ({ kind: 'refused', wireId: MESSAGE_OUT_WIRE, code: 'no_e2e_bundle' });
+  assert.deepEqual(await packet.send(`${agentId('peer')}@${CID}`, 'message'), { status: 'send_failed' });
 });
 
 test('successful contact removal evicts only its target without a fallible post-mutation refresh', async () => {
   const client = blankClient();
   const otherCid = 'CD'.repeat(32);
   client.contacts = [
-    { name: 'Peer', container_id: CID },
-    { name: 'Other', container_id: otherCid },
+    { name: 'Peer', address: CID },
+    { name: 'Other', address: otherCid },
   ];
-  const packet = new SdkRoomPacket(IDENTITY, CID, client);
+  const packet = new SdkRoomPacket(ROOM, client);
   await packet.refresh();
   client.listContacts = async () => { throw new Error('post-mutation refresh failed'); };
 
   assert.deepEqual(await packet.removeContact(CID), {
     status: 'queued', notified: true, key_material_retained: true,
   });
-  assert.deepEqual(packet.listContacts(), [{ name: 'Other', container_id: otherCid }]);
+  assert.deepEqual(packet.listContacts(), [{ name: 'Other', address: otherCid }]);
   assert.deepEqual(client.calls.find(([name]) => name === 'removeContact'), [
-    'removeContact', { contact: CID },
+    'removeContact', { address: CID },
   ]);
 });
 
 test('contact removal translates only the SDK exact-target Unknown contact outcome', async () => {
   const client = blankClient();
-  const packet = new SdkRoomPacket(IDENTITY, CID, client);
+  const packet = new SdkRoomPacket(ROOM, client);
   client.removeContact = async () => {
-    throw new OursError('TX_FAILED', `remove_contact failed: Error: Unknown contact: ${CID}`);
+    throw new OursError('NO_SUCH_CONTACT', `identity "${IDENTITY}" has no contact ${agentId('peer')}@${CID}.`);
   };
-  await assert.rejects(packet.removeContact(CID), (error) => {
+  await assert.rejects(packet.removeContact(`${agentId('peer')}@${CID}`), (error) => {
     assert(error instanceof ContactAlreadyAbsentError);
-    assert.equal(error.contactCid, CID);
+    assert.equal(error.contactAddress, `${agentId('peer')}@${CID}`);
     return true;
   });
 
@@ -630,18 +637,18 @@ test('contact removal translates only the SDK exact-target Unknown contact outco
     `remove_contact failed: Error: Unknown contact: ${'CD'.repeat(32)}`,
   );
   client.removeContact = async () => { throw wrongTarget; };
-  await assert.rejects(packet.removeContact(CID), (error) => error === wrongTarget);
+  await assert.rejects(packet.removeContact(`${agentId('peer')}@${CID}`), (error) => error === wrongTarget);
 
   const unrelated = new OursError('TX_FAILED', 'remove_contact failed: transport unavailable');
   client.removeContact = async () => { throw unrelated; };
-  await assert.rejects(packet.removeContact(CID), (error) => error === unrelated);
+  await assert.rejects(packet.removeContact(`${agentId('peer')}@${CID}`), (error) => error === unrelated);
 });
 
 test('contact-only refresh succeeds without listing invites', async () => {
   const client = blankClient();
-  client.contacts = [{ name: 'Peer', container_id: CID }];
+  client.contacts = [{ name: 'Peer', address: CID }];
   client.listInvites = async () => { throw new Error('invite listing unavailable'); };
-  const packet = new SdkRoomPacket(IDENTITY, CID, client);
+  const packet = new SdkRoomPacket(ROOM, client);
   await packet.refreshContacts();
   assert.deepEqual(packet.listContacts(), client.contacts);
 });
@@ -670,19 +677,19 @@ test('packet registry creates, restores, releases, and removes standard SDK iden
   const packet = await registry.create(ROOM_ID, IDENTITY, 'room bio');
   assert.equal(packet.cid, CID);
   assert.deepEqual(createClient.calls.slice(0, 1), [
-    ['createIdentity', { name: IDENTITY, bio: 'room bio', exposeLocal: false, localAutoAccept: true }],
+    ['createIdentity', { name: IDENTITY, bio: 'room bio', type: 'application' }],
   ]);
-  notify(IDENTITY);
+  notify(ROOM_AGENT_ID);
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(events, [[ROOM_ID, 'message_received']]);
   await registry.destroy(ROOM_ID);
-  assert(createClient.calls.some((call) => call[0] === 'removeIdentity' && call[1].name === IDENTITY));
+  assert(createClient.calls.some((call) => call[0] === 'removeIdentity' && call[1].id === ROOM_AGENT_ID));
   assert(createClient.calls.some((call) => call[0] === 'releaseLease'));
 
   const restoring = blankClient();
   available = new Set([IDENTITY]);
   host.createClient = async () => restoring;
-  await registry.restore(ROOM_ID, CID, IDENTITY);
+  await registry.restore(ROOM_ID, ADDRESS, IDENTITY);
   await registry.unhostAll();
   assert(restoring.calls.some((call) => call[0] === 'releaseLease'));
   assert.equal(unsubscribed, true);
@@ -699,7 +706,7 @@ test('packet registry refuses pre-1.0 actor state with recreate and re-invite gu
   };
   const registry = new PacketRegistry(host, stateDir);
   await assert.rejects(
-    registry.restore(ROOM_ID, CID, `cowork-room-${ROOM_ID}`),
+    registry.restore(ROOM_ID, ADDRESS, `cowork-room-${ROOM_ID}`),
     (error) => error instanceof LegacyCoworkStateError && /recreate.*re-invite/i.test(error.message),
   );
 
@@ -707,7 +714,7 @@ test('packet registry refuses pre-1.0 actor state with recreate and re-invite gu
   mkdirSync(live, { recursive: true });
   writeFileSync(join(live, 'state_data.bin'), 'legacy');
   await assert.rejects(
-    registry.restore(ROOM_ID, CID, IDENTITY),
+    registry.restore(ROOM_ID, ADDRESS, IDENTITY),
     (error) => error instanceof LegacyCoworkStateError && /pre-1\.0 custom packet/i.test(error.message),
   );
 });
@@ -796,7 +803,7 @@ test('concurrent registry creation closes the lookup race with one typed NAME_TA
     client.calls.push(['createIdentity', input]);
     if (claimed) throw collision;
     claimed = true;
-    return { info: { cid: CID } };
+    return { info: { id: ROOM_AGENT_ID, name: input.name, principalCid: CID, address: ADDRESS } };
   };
   const host = {
     async listIdentityNames() {
@@ -821,11 +828,11 @@ test('concurrent registry creation closes the lookup race with one typed NAME_TA
   assert.equal(lookups, 2);
 });
 
-test('restore accepts a persisted named identity only with an exact durable CID', async (t) => {
+test('restore accepts a persisted named identity only with an exact durable address', async (t) => {
   const stateDir = mkdtempSync(join(tmpdir(), 'cowork-sdk-friendly-restore-'));
   t.after(() => rmSync(stateDir, { recursive: true, force: true }));
   const client = blankClient();
-  client.chooseResult = { name: NAMED_IDENTITY, cid: CID, switchedFrom: null };
+  client.chooseResult = { id: ROOM_AGENT_ID, name: NAMED_IDENTITY, principalCid: CID, address: ADDRESS, switchedFrom: null };
   const host = {
     async listIdentityNames() { return new Set([NAMED_IDENTITY]); },
     async createClient() { return client; },
@@ -835,31 +842,31 @@ test('restore accepts a persisted named identity only with an exact durable CID'
   const registry = new PacketRegistry(host, stateDir);
   await assert.rejects(
     registry.restore(ROOM_ID, undefined, NAMED_IDENTITY),
-    /without a durably recorded expected CID/i,
+    /without a durably recorded address/i,
   );
-  const packet = await registry.restore(ROOM_ID, CID, NAMED_IDENTITY);
+  const packet = await registry.restore(ROOM_ID, ADDRESS, NAMED_IDENTITY);
   assert.equal(packet.name, NAMED_IDENTITY);
   assert.equal(packet.cid, CID);
   assert.deepEqual(client.calls.find(([name]) => name === 'chooseIdentity'), [
-    'chooseIdentity', { name: NAMED_IDENTITY, force: false },
+    'chooseIdentity', { id: ROOM_AGENT_ID, force: false },
   ]);
 });
 
-test('established room restore fails clearly when its locally recorded name is absent globally', async (t) => {
+test('established room restore fails clearly when its agent no longer exists on the daemon', async (t) => {
   const stateDir = mkdtempSync(join(tmpdir(), 'cowork-sdk-missing-established-'));
   t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  const client = blankClient();
+  client.chooseFailure = Object.assign(new Error('no identity'), { code: 'NO_SUCH_IDENTITY' });
+  client.createIdentity = () => assert.fail('missing established identity must not be created');
   const host = {
-    async listIdentityNames(localNames) {
-      assert.deepEqual(localNames, new Set([IDENTITY]));
-      return new Set();
-    },
-    async createClient() { assert.fail('missing established identity must not be created'); },
+    async listIdentityNames() { return new Set(); },
+    async createClient() { return client; },
     onIdentityNotify() { return () => {}; },
     trackIdentity() { return () => {}; },
   };
   const registry = new PacketRegistry(host, stateDir);
   await assert.rejects(
-    registry.restore(ROOM_ID, CID, IDENTITY),
+    registry.restore(ROOM_ID, ADDRESS, IDENTITY),
     /shared ours daemon does not contain the established room identity/,
   );
 });
@@ -934,7 +941,7 @@ test('room terminal release waits for an already-running notification refresh',a
   let finish; const gate=new Promise(resolve=>{finish=resolve;});
   const client=blankClient();
   client.listContacts=async()=>{await gate;return {contacts:[],pending:[],roots:{},degraded:[],renames:{}};};
-  const packet=new SdkRoomPacket(IDENTITY,CID,client);
+  const packet=new SdkRoomPacket(ROOM, client);
   const refresh=packet.refresh(); const close=packet.close();
   try {
     await new Promise(resolve=>setImmediate(resolve));
@@ -944,7 +951,7 @@ test('room terminal release waits for an already-running notification refresh',a
 
 test('room terminal cleanup rejects existing release result failures',async()=>{
   const client=blankClient();client.releaseLease=async()=>({failed:1});
-  await assert.rejects(new SdkRoomPacket(IDENTITY,CID,client).close(),/cleanup incomplete/);
+  await assert.rejects(new SdkRoomPacket(ROOM, client).close(),/cleanup incomplete/);
 });
 
 test('host shutdown waits for watchers already untracked by room teardown',async()=>{
@@ -1018,7 +1025,7 @@ test('consumer configuration checks the daemon SDK release, not its control prot
 });
 
 test('runtime history catalog accepts participant cursors and refuses host view or viewer overrides', async()=>{
- const client=blankClient(); const packet=new SdkRoomPacket(IDENTITY,CID,client);
+ const client=blankClient(); const packet=new SdkRoomPacket(ROOM, client);
  await packet.registerRuntimeCommands({listMembers:async()=>({}),removeMember:async()=>({}),sharedCommand:async()=>({})});
  const cmd=client.registeredCommands.find(x=>x.name==='room.history');
  const validate=new Ajv({strict:false}).compile(cmd.input_schema);
@@ -1034,10 +1041,10 @@ test('real SDK command results persist only authenticated viewer history across 
  const dir=mkdtempSync(join(tmpdir(),'cowork-history-command-'));
  const identity={dir:join(dir,'sdk-identity')};
  t.after(()=>{sdkHistory.closeHistory(identity);rmSync(dir,{recursive:true,force:true});});
- const a='A'.repeat(64),b='B'.repeat(64),c='C'.repeat(64),at='2026-08-02T10:11:12.000Z';
+ const a=`${agentId('a')}@${CID}`, b=`${agentId('b')}@${CID}`, c=`${agentId('c')}@${CID}`,at='2026-08-02T10:11:12.000Z';
  const seats=[a,b,c].map((identity,i)=>({identity,display_name:`Member ${i}`,role:'builder',invite_id:'invite-1',accepted_at:at,state:'active',participant_id:`01jz6y7n8p9q0r1s2t3v4w5xa${i+1}`}));
  const store=new CoworkStore(join(dir,'cowork'));
- await store.create({version:2,room_id:ROOM_ID,room_name:'SDK room',identity_name:'ours-cowork:SDK room',identity_cid:CID,mission:{goal:'Ship',briefing:'Common',briefing_version:1},role_briefings:{},state:'active',seats,invites:[],created_at:at,activated_at:at,anonymous:false,quiet_membership:false,membership_epoch:3,command_grants:[{caller_cid:c,command:'room.history'}]});
+ await store.create({version:2,room_id:ROOM_ID,room_name:'SDK room',identity_name:'cowork:SDK room',identity_cid: CID, identity_agent_id: ROOM_AGENT_ID,mission:{goal:'Ship',briefing:'Common',briefing_version:1},role_briefings:{},state:'active',seats,invites:[],created_at:at,activated_at:at,anonymous:false,quiet_membership:false,membership_epoch:3,command_grants:[{caller_cid:c,command:'room.history'}]});
  const rootId='01jz6y7n8p9q0r1s2t3v4w5xt1';
  const message={version:1,kind:'message',room_id:ROOM_ID,at,author:{identity:a,display_name:'Member 0',role:'builder'},category:'chat',recipient_identities:[a,b]};
  await store.append(ROOM_ID,{...message,message_id:rootId,text:'Thread: secret',scope:{thread_id:rootId},thread_root:{schema_version:1,thread_id:rootId,topic:'secret',creator_participant_id:seats[0].participant_id,members:seats.slice(0,2).map(({identity,participant_id})=>({identity,participant_id})),idempotency_key:'hidden-key',fingerprint:'0'.repeat(64)}});
@@ -1049,16 +1056,16 @@ test('real SDK command results persist only authenticated viewer history across 
   if(method==='setCommandCatalog') value={published:true};
   else if(method==='getMessages') value=sdkHistory.takeUnreadMessages(identity,input);
   else if(method==='sendCommandResult') {
-   sdkHistory.ingestApplicationEvent(identity,{kind:'message',messageKind:'command_result',direction:'out',wireId:`result-${next++}`,peerCid:input.contact,peerName:'Caller',occurredAtMs:Date.parse(at),encryption:'e2e',replyToWireId:input.reply_to_wire_id,body:JSON.stringify(input.outcome)});
+   sdkHistory.ingestApplicationEvent(identity,{kind:'message',messageKind:'command_result',direction:'out',wireId:`result-${next++}`,peerCid:CID,peerAgentId:agentId('c'),peerName:'Caller',occurredAtMs:Date.parse(at),encryption:'e2e',replyToWireId:input.reply_to_wire_id,body:JSON.stringify(input.outcome)});
    value={sent:true,wire_id:`result-${next-1}`,history_stored:true};
   } else throw new Error(`unexpected SDK transport operation ${method}`);
   return new Response(JSON.stringify(value),{status:200,headers:{'content-type':'application/json'}});
  }});
- const packet=new SdkRoomPacket('ours-cowork:SDK room',CID,client);
+ const packet=new SdkRoomPacket({...ROOM,name:'cowork:SDK room'},client);
  const service=new RoomService(new CoworkStore(join(dir,'cowork')),{get:()=>packet});
  await service.reloadConsumerCommands(ROOM_ID);
  for(const [wire,args] of [['public',{}],['escalate',{view:'operator'}],['spoof',{viewer_cid:a}]]) {
-  sdkHistory.ingestApplicationEvent(identity,{kind:'message',messageKind:'command',direction:'in',wireId:wire,peerCid:c,peerName:'Caller',occurredAtMs:Date.parse(at),encryption:'e2e',body:JSON.stringify({command:'room.history',arguments:args})});
+  sdkHistory.ingestApplicationEvent(identity,{kind:'message',messageKind:'command',direction:'in',wireId:wire,peerCid:CID,peerAgentId:agentId('c'),peerName:'Caller',occurredAtMs:Date.parse(at),encryption:'e2e',body:JSON.stringify({command:'room.history',arguments:args})});
  }
  await client.getMessages({limit:3});
  sdkHistory.closeHistory(identity);
@@ -1071,17 +1078,19 @@ test('real SDK command results persist only authenticated viewer history across 
  for(const wire of ['result-1','result-2']) assert.deepEqual(JSON.parse(sdkHistory.getMessageHistoryItem(identity,wire).body).result,{ok:false,error:'invalid_request'});
 });
 
-test('typed SDK contact removal routes by immutable room CID, reconciles every affected room and survives disk restart', async t => {
+test('typed SDK contact removal routes by permanent room agent, reconciles every affected room and survives disk restart', async t => {
   const { OursClient } = await import('@ours.network/sdk/client');
   const { CoworkStore } = await import('../src/storage.ts');
   const { RoomService } = await import('../src/service.ts');
   const dir = mkdtempSync(join(tmpdir(), 'cowork-contact-lifecycle-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const peer = 'C'.repeat(64), remaining = 'D'.repeat(64), at = '2026-08-02T10:11:12.000Z';
+  const peer = `${agentId('peer')}@${CID}`, remaining = `${agentId('remaining')}@${CID}`, at = '2026-08-02T10:11:12.000Z';
   const roomIds = [ROOM_ID, '01jz6y7n8p9q0r1s2t3v4w5x70'];
-  const clients = roomIds.map(() => {
+  const agents = roomIds.map((_id, i) => agentId(`lifecycle ${i}`));
+  const clients = roomIds.map((_id, i) => {
     const client = blankClient();
-    client.contacts = [peer, remaining].map(container_id => ({ container_id, name: 'Same label' }));
+    client.createIdentity = async ({ name }) => ({ info: { id: agents[i], name, principalCid: CID, address: `${agents[i]}@${CID}` } });
+    client.contacts = [peer, remaining].map(address => ({ address, name: 'Same label' }));
     return client;
   });
   let listener;
@@ -1096,10 +1105,10 @@ test('typed SDK contact removal routes by immutable room CID, reconciles every a
   }, dir, { onNotify(roomId, event) { notifications.push(service.notifyRoom(roomId, event)); } });
   const originals = [...clients];
   for (const [i, roomId] of roomIds.entries()) {
-    const name = `ours-cowork:Lifecycle ${i}`;
+    const name = `cowork:Lifecycle ${i}`;
     const packet = await registry.create(roomId, name);
     await store.create({ version: 2, room_id: roomId, room_name: `Lifecycle ${i}`,
-      identity_name: name, identity_cid: packet.cid, mission: { goal: 'Ship', briefing: 'Common', briefing_version: 1 },
+      identity_name: name, identity_cid: packet.cid, identity_agent_id: packet.agentId, mission: { goal: 'Ship', briefing: 'Common', briefing_version: 1 },
       role_briefings: {}, state: 'active', invites: [], created_at: at, activated_at: at,
       anonymous: false, quiet_membership: false, membership_epoch: 2,
       command_grants: [{ caller_cid: peer, command: 'list-members' }],
@@ -1110,17 +1119,17 @@ test('typed SDK contact removal routes by immutable room CID, reconciles every a
   service = new RoomService(store, registry);
   // The actual public SDK watcher normalizes the daemon event; the registry
   // refreshes state before waking the service. No display-name authority.
-  const signal = { event: 'contact_removed', identity_cid: CID, cid: peer, by: 'peer' };
+  const signal = { event: 'contact_removed', identity_cid: CID, cid: CID, remote_name: 'peer', by: 'peer' };
   const sdk = new OursClient({ url: 'http://test.invalid', leaseToken: 'test', fetch: async () =>
     new Response(JSON.stringify({ cursor: 1, events: [signal] }), { headers: { 'content-type': 'application/json' } }) });
   const stream = sdk.watchNotifications('room', { since: 0 });
   const event = (await stream.next()).value;
   await stream.return();
-  originals.forEach(client => { client.contacts = client.contacts.filter(c => c.container_id !== peer); });
-  listener('ours-cowork:Lifecycle 0', { ...event, identity_cid: 'F'.repeat(64) });
+  originals.forEach(client => { client.contacts = client.contacts.filter(c => c.address !== peer); });
+  listener(agentId('an earlier agent with the same name'), event);
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(notifications.length, 0, 'old identity with reused name cannot trigger reconciliation');
-  for (let i = 0; i < 2; i++) listener(`ours-cowork:Lifecycle ${i}`, event);
+  assert.equal(notifications.length, 0, 'an event of another agent, whatever its name, cannot trigger reconciliation');
+  for (const agent of agents) listener(agent, event);
   await new Promise(resolve => setImmediate(resolve));
   await Promise.all(notifications);
   for (const roomId of roomIds) {

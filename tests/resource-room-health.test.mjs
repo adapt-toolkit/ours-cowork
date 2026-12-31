@@ -1,3 +1,4 @@
+import { ROOM_AGENT_ID, agentId } from './fixtures/principal.mjs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import test from 'node:test';
@@ -22,10 +23,10 @@ test('one room observation failure retires only that projection and can recover 
 test('registry health routing owns the exact room mapping before watcher startup and clears it on release',async t=>{
  const path=mkdtempSync(join(realpathSync(tmpdir()),'cowork-registry-health-'));t.after(()=>rmSync(path,{recursive:true,force:true}));const listeners=new Set(),events=[],pendingEvents=[];
  const emit=(name,healthy,pending)=>{for(const listener of listeners)listener(name,healthy,pending);};
- const client={async createIdentity(){return {info:{cid:'AB'.repeat(32)}};},async listContacts(){return {contacts:[]};},async listInvites(){return [];},async releaseLease(){return {failed:0};},async close(){}};
+ const client={async createIdentity(){return {info:{id:ROOM_AGENT_ID,name:'cowork:Named room',principalCid:'AB'.repeat(32)}};},async listContacts(){return {contacts:[]};},async listInvites(){return [];},async releaseLease(){return {failed:0};},async close(){}};
  const host={onIdentityNotify(){return()=>{};},onResourceHealth(fn){listeners.add(fn);return()=>listeners.delete(fn);},async listIdentityNames(){return new Set();},async createClient(){return client;},trackIdentity(name){emit(name,false);return()=>emit(name,true);}};
  const registry=new PacketRegistry(host,path,{onResourceHealth:(id,healthy,pending)=>{events.push([id,healthy]);pendingEvents.push([id,pending]);}});t.after(()=>registry.unhostAll());
- await registry.create(A,'ours-cowork:Named room');assert.deepEqual(events,[[A,false]],'startup failure is scoped before watch begins');emit('ours-cowork:Other room',false);assert.equal(events.length,1);emit('ours-cowork:Named room',true,true);assert.deepEqual(pendingEvents.at(-1),[A,true],'existing callback forwards canonical pending for exact room');await registry.unhost(A);assert.deepEqual(events.at(-1),[A,true]);assert.equal(listeners.size,0);const count=events.length;emit('ours-cowork:Named room',false);assert.equal(events.length,count);
+ await registry.create(A,'cowork:Named room');assert.deepEqual(events,[[A,false]],'startup failure is scoped before watch begins');emit(agentId('other'),false);assert.equal(events.length,1);emit(ROOM_AGENT_ID,true,true);assert.deepEqual(pendingEvents.at(-1),[A,true],'existing callback forwards canonical pending for exact room');await registry.unhost(A);assert.deepEqual(events.at(-1),[A,true]);assert.equal(listeners.size,0);const count=events.length;emit(ROOM_AGENT_ID,false);assert.equal(events.length,count);
 });
 test('room health failure fences a pending capture and failed probes do not run projections',async t=>{
  const path=mkdtempSync(join(realpathSync(tmpdir()),'cowork-health-fence-'));t.after(()=>rmSync(path,{recursive:true,force:true}));const store=new CoworkStore(path),out=output();let release,entered,reads=0;const started=new Promise(resolve=>entered=resolve);

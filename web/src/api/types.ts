@@ -1,3 +1,4 @@
+import { identityAddress, parseIdentityAddress } from '../../../src/ours-address.ts';
 import { isNormalizedRoomName } from '../roomName';
 
 export type RoomState = 'provisioning' | 'active' | 'closing' | 'closed';
@@ -14,6 +15,7 @@ export interface MissionDto {
 export interface ParticipantDto {
   identity: string;
   display_name: string;
+  principal_name?: string;
   role: string;
   invite_id: string;
   accepted_at?: string;
@@ -62,6 +64,7 @@ export interface RoomDto {
   room_name: string;
   identity_name: string;
   identity_cid: string;
+  identity_agent_id: string;
   mission: MissionDto;
   role_briefings?: Record<string, RoleBriefingDto>;
   rest_roles?: string[];
@@ -250,14 +253,17 @@ const INVITE_STATES = new Set<unknown>(['live', 'consumed', 'revoked', 'replacem
 const RELAY_STATUSES = new Set<unknown>(['queued', 'send_failed', 'skipped_removed', 'skipped_reply_unavailable']);
 const DELIVERY_STATUSES = new Set<unknown>(['queued', 'send_failed']);
 const LOWER_CROCKFORD_ULID = /^[0-7][0-9a-hjkmnp-tv-z]{25}$/;
-const CANONICAL_CONTAINER_ID = /^[0-9A-F]{64}$/;
+function isCanonicalAddress(value: string): boolean {
+  const parsed = parseIdentityAddress(value);
+  return parsed !== null && identityAddress(parsed.agentId, parsed.principalCid) === value;
+}
 const MAX_TEXT_BYTES = 262_144;
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const MAX_FILE_NAME_BYTES = 255;
 const MAX_MIME_BYTES = 255;
 const MAX_ROLE_BYTES = 256;
 const RECORD_COMMON_KEYS = ['version', 'room_id', 'seq', 'record_id', 'at', 'kind'] as const;
-const ROOM_V1_KEYS = ['version', 'room_id', 'room_name', 'identity_name', 'identity_cid', 'mission', 'state', 'invites', 'seats', 'created_at'] as const;
+const ROOM_V1_KEYS = ['version', 'room_id', 'room_name', 'identity_name', 'identity_cid', 'identity_agent_id', 'mission', 'state', 'invites', 'seats', 'created_at'] as const;
 const ROOM_V2_KEYS = [...ROOM_V1_KEYS, 'role_briefings', 'rest_roles', 'command_grants', 'role_command_grants', 'anonymous', 'quiet_membership', 'membership_epoch'] as const;
 
 export function isRoomDto(value: unknown): value is RoomDto {
@@ -268,6 +274,8 @@ export function isRoomDto(value: unknown): value is RoomDto {
     || !isNormalizedRoomName(value.room_name)
     || !isString(value.identity_name)
     || typeof value.identity_cid !== 'string'
+    || typeof value.identity_agent_id !== 'string'
+    || (value.identity_agent_id === '') !== (value.identity_cid === '')
     || !isMission(value.mission, v2)
     || !ROOM_STATES.has(value.state)
     || !optionalString(value.status)
@@ -368,7 +376,7 @@ export function isRoomDto(value: unknown): value is RoomDto {
 }
 
 function isPacketPendingIdentityName(_roomId: string, roomName: string, identityName: string): boolean {
-  const prefix = 'ours-cowork:';
+  const prefix = 'cowork:';
   const titleBudget = 64 - Array.from(prefix).length;
   return identityName === `${prefix}${Array.from(roomName).slice(0, titleBudget).join('')}`;
 }
@@ -480,7 +488,7 @@ function isThreadRoot(value: unknown): value is ThreadRootDto {
   const ids = new Set<string>(), identities = new Set<string>();
   for (const member of value.members) {
     if (!isRecord(member) || !hasExactKeys(member, ['identity', 'participant_id']) || !isLowerCrockfordUlid(member.participant_id)
-      || typeof member.identity !== 'string' || !CANONICAL_CONTAINER_ID.test(member.identity)
+      || typeof member.identity !== 'string' || !isCanonicalAddress(member.identity)
       || ids.has(member.participant_id) || identities.has(member.identity)) return false;
     ids.add(member.participant_id); identities.add(member.identity);
   }
@@ -641,7 +649,7 @@ function isParticipant(value: unknown, requireV2?: boolean): value is Participan
     v2
       ? ['identity', 'display_name', 'role', 'invite_id', 'participant_id', 'state']
       : ['identity', 'display_name', 'role', 'invite_id', 'accepted_at'],
-    v2 ? ['accepted_at', 'requested_at', 'invite_sha256', 'alias', 'removed_at', 'removed_epoch', 'removal_reason', 'bounced_at'] : [],
+    v2 ? ['principal_name', 'accepted_at', 'requested_at', 'invite_sha256', 'alias', 'removed_at', 'removed_epoch', 'removal_reason', 'bounced_at'] : [],
   )) return false;
   if (!isString(value.identity)
     || !isString(value.display_name)
@@ -654,6 +662,7 @@ function isParticipant(value: unknown, requireV2?: boolean): value is Participan
       && optionalStrictRfc3339(value.requested_at)
       && (value.invite_sha256 === undefined || (typeof value.invite_sha256 === 'string' && /^[0-9a-f]{64}$/.test(value.invite_sha256)))
       && optionalString(value.alias)
+      && optionalString(value.principal_name)
       && optionalStrictRfc3339(value.removed_at)
       && (value.removed_epoch === undefined || isNonNegativeSafeInteger(value.removed_epoch))
       && (value.removal_reason === undefined || (value.state === 'removed' && value.removal_reason === 'contact_absent'))
@@ -700,7 +709,7 @@ function isRuntimeCommandGrantList(value: unknown): value is RuntimeCommandGrant
     if (!isRecord(grant)
       || !hasExactKeys(grant, ['caller_cid', 'command'])
       || typeof grant.caller_cid !== 'string'
-      || !CANONICAL_CONTAINER_ID.test(grant.caller_cid)
+      || !isCanonicalAddress(grant.caller_cid)
       || (grant.command !== 'list-members' && grant.command !== 'remove-member')) return false;
     const key = `${grant.caller_cid}\0${grant.command}`;
     if (seen.has(key)) return false;

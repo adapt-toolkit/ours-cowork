@@ -1,3 +1,4 @@
+import { roomAddress } from './ours-address.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 
@@ -386,7 +387,7 @@ export class IntakePump {
         source_msg_id: item.msg_id,
         ...(item.wire_id === '' ? {} : { source_wire_id: item.wire_id }),
         ...(item.reply_to == null ? {} : { source_reply_to: item.reply_to }),
-      });
+      }, { relayAt: () => this.now() });
       if (appended.kind !== 'message') throw new Error('storage returned the wrong participant message kind');
       message = appended;
     }
@@ -467,7 +468,7 @@ export class IntakePump {
       await sendRoomBody(this.packet(room.room_id), item.sender_id, {
         version: 1, kind: 'room_msg', room_id: room.room_id, room_name: room.room_name,
         message_id: this.nextMessageId(), at: this.now(), text: error.code,
-        author: { identity: room.identity_cid, display_name: room.identity_name, role: ROOM_ROLE },
+        author: { identity: roomAddress(room), display_name: room.identity_name, role: ROOM_ROLE },
       });
     } catch { /* refusal remains durable; the fixed private notification is best effort */ }
   }
@@ -678,7 +679,7 @@ export class IntakePump {
           room_name: room.room_name,
           message_id: file.file_id,
           author: {
-            identity: room.identity_cid,
+            identity: roomAddress(room),
             display_name: room.identity_name,
             role: ROOM_ROLE,
           },

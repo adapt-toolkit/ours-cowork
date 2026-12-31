@@ -213,7 +213,6 @@ function secureOpenedDirectory(fs: typeof nodeFs, path: string, label: string): 
       || opened.dev !== current.dev || opened.ino !== current.ino) {
       throw new CoworkConfigError(`${label} changed while opening`);
     }
-    fs.fchmodSync(fd, DIRECTORY_MODE);
     fs.fsyncSync(fd);
   } finally {
     if (fd !== undefined) fs.closeSync(fd);

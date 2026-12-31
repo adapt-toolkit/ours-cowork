@@ -11,9 +11,9 @@ export interface OursRuntimeClientFactory {
   createClient(leaseToken?: string): Promise<OursClient>;
   /** Return only daemon identities whose names are in cowork's durable room set. */
   listIdentityNames(localNames: ReadonlySet<string>): Promise<Set<string>>;
-  onIdentityNotify(listener: (identityName: string, event?: NotificationEvent) => void | Promise<void>): () => void;
-  onResourceHealth?(listener: (identityName: string, healthy: boolean, pending?: boolean) => void): () => void;
-  trackIdentity(identityName: string): () => void;
+  onIdentityNotify(listener: (agentId: string, event?: NotificationEvent) => void | Promise<void>): () => void;
+  onResourceHealth?(listener: (agentId: string, healthy: boolean, pending?: boolean) => void): () => void;
+  trackIdentity(agentId: string): () => void;
 }
 
 /** The full contract `CoworkDaemon` owns: a client factory with a lifecycle. */
@@ -47,14 +47,14 @@ export function createOursHost(
 export class SharedOursHost implements OursRuntimeHost {
   private readonly log: (...parts: unknown[]) => void;
   private readonly attach: AttachClient;
-  private readonly listeners = new Set<(identityName: string, event?: NotificationEvent) => void | Promise<void>>();
+  private readonly listeners = new Set<(agentId: string, event?: NotificationEvent) => void | Promise<void>>();
   private readonly watchers = new Map<string, IdentityWatcher>();
   private readonly watchWork = new Set<Promise<void>>();
   private readonly environment: NodeJS.ProcessEnv;
   private selection?: AttachOursClientOptions;
   private readonly watchLeaseToken = `cowork-watch-${randomBytes(16).toString('hex')}`;
   private watchClient?: OursClient;
-  private readonly healthListeners = new Set<(identityName: string, healthy: boolean, pending?: boolean) => void>();
+  private readonly healthListeners = new Set<(agentId: string, healthy: boolean, pending?: boolean) => void>();
   private closed = false;
 
   constructor(
@@ -103,25 +103,25 @@ export class SharedOursHost implements OursRuntimeHost {
     return new Set(rows.flatMap((row) => localNames.has(row.name) ? [row.name] : []));
   }
 
-  onIdentityNotify(listener: (identityName: string, event?: NotificationEvent) => void | Promise<void>): () => void {
+  onIdentityNotify(listener: (agentId: string, event?: NotificationEvent) => void | Promise<void>): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   }
 
-  trackIdentity(identityName: string): () => void {
+  trackIdentity(agentId: string): () => void {
     if (!this.watchClient) throw new Error('shared ours daemon host is not booted');
-    const existing = this.watchers.get(identityName);
-    if (existing) return () => this.untrack(identityName, existing);
+    const existing = this.watchers.get(agentId);
+    if (existing) return () => this.untrack(agentId, existing);
     const controller = new AbortController();
     const watcher: IdentityWatcher = { controller, work: Promise.resolve() };
-    watcher.work = this.follow(identityName, controller.signal);
+    watcher.work = this.follow(agentId, controller.signal);
     this.watchWork.add(watcher.work);
     void watcher.work.then(
       () => this.watchWork.delete(watcher.work),
       () => this.watchWork.delete(watcher.work),
     );
-    this.watchers.set(identityName, watcher);
-    return () => this.untrack(identityName, watcher);
+    this.watchers.set(agentId, watcher);
+    return () => this.untrack(agentId, watcher);
   }
 
   close(): void {
@@ -155,23 +155,23 @@ export class SharedOursHost implements OursRuntimeHost {
     return { requiresProcessExit: false };
   }
 
-  private untrack(identityName: string, watcher: IdentityWatcher): void {
-    if (this.watchers.get(identityName) !== watcher) return;
-    this.watchers.delete(identityName);
+  private untrack(agentId: string, watcher: IdentityWatcher): void {
+    if (this.watchers.get(agentId) !== watcher) return;
+    this.watchers.delete(agentId);
     watcher.controller.abort();
-    this.health(identityName, true);
+    this.health(agentId, true);
   }
 
-  onResourceHealth(listener: (identityName: string, healthy: boolean, pending?: boolean) => void): () => void {
+  onResourceHealth(listener: (agentId: string, healthy: boolean, pending?: boolean) => void): () => void {
     this.healthListeners.add(listener); return () => this.healthListeners.delete(listener);
   }
-  private health(identityName: string, healthy: boolean, pending = false): void {
-    for (const listener of this.healthListeners) { try { listener(identityName, healthy, pending); } catch {} }
+  private health(agentId: string, healthy: boolean, pending = false): void {
+    for (const listener of this.healthListeners) { try { listener(agentId, healthy, pending); } catch {} }
   }
 
   /** Subscribe before canonical admission/intake drain. Cursor belongs to this
    * watcher, not a recreated notification generator, including empty pages. */
-  private async follow(identityName: string, signal: AbortSignal): Promise<void> {
+  private async follow(agentId: string, signal: AbortSignal): Promise<void> {
     let backoffMs = WATCH_RETRY_MIN_MS;
     let cursor: number | undefined;
     while (!signal.aborted) {
@@ -179,7 +179,7 @@ export class SharedOursHost implements OursRuntimeHost {
       if (!client) return;
       const attempt = new AbortController();
       const lifetime = AbortSignal.any([signal, attempt.signal]);
-      this.health(identityName, false);
+      this.health(agentId, false);
       let notificationWork: Promise<void> | undefined;
       let rejectWork!: (error: unknown) => void;
       const workFailure = new Promise<never>((_, reject) => { rejectWork = reject; });
@@ -189,15 +189,15 @@ export class SharedOursHost implements OursRuntimeHost {
       let canonicalDirty = false;
       let intakePending = false;
       const publish = () => {
-        if (!lifetime.aborted) this.health(identityName, true, canonicalDirty || canonicalWork !== undefined || intakePending);
+        if (!lifetime.aborted) this.health(agentId, true, canonicalDirty || canonicalWork !== undefined || intakePending);
       };
       const drain = async () => {
         while (!lifetime.aborted) {
-          const page = await client.readNotificationPage(identityName, { since: cursor, signal: lifetime });
+          const page = await client.readNotificationPage(agentId, { since: cursor, signal: lifetime });
           // Commit the explicit page position only after every callback succeeds.
           if (page.events.length) {
             intakePending = true; publish();
-            for (const event of page.events) await this.announce(identityName, event as NotificationEvent);
+            for (const event of page.events) await this.announce(agentId, event as NotificationEvent);
             if (lifetime.aborted) return;
             intakePending = false; publish();
           }
@@ -218,11 +218,11 @@ export class SharedOursHost implements OursRuntimeHost {
             canonicalDirty = false;
             // Capture tip before recovery; retain the admitted cursor on retries.
             if (cursor === undefined) {
-              const tip = await client.readNotificationPage(identityName, { since: 'tip', signal: lifetime });
+              const tip = await client.readNotificationPage(agentId, { since: 'tip', signal: lifetime });
               if (lifetime.aborted) return;
               cursor = tip.cursor;
             }
-            await this.announce(identityName);
+            await this.announce(agentId);
             if (lifetime.aborted) return;
             if (!notificationWork) { notificationWork = drain(); void notificationWork.catch(rejectWork); }
           }
@@ -237,7 +237,7 @@ export class SharedOursHost implements OursRuntimeHost {
       };
       try {
         const observe = async () => {
-          for await (const frame of client.resourceEvents(identityName, { signal: lifetime })) {
+          for await (const frame of client.resourceEvents(agentId, { signal: lifetime })) {
             if (frame.kind === 'resync') throw Error('resource continuity lost');
             if (frame.kind === 'ready' || frame.kind === 'committed') scheduleCanonical();
           }
@@ -246,9 +246,9 @@ export class SharedOursHost implements OursRuntimeHost {
         observation = observe();
         await Promise.race([observation, workFailure]);
       } catch (error) {
-        if (!signal.aborted) this.log(`[${identityName}] shared resource observation failed:`, error);
+        if (!signal.aborted) this.log(`[${agentId}] shared resource observation failed:`, error);
       } finally {
-        if (!signal.aborted) this.health(identityName, false); attempt.abort();
+        if (!signal.aborted) this.health(agentId, false); attempt.abort();
         await Promise.allSettled([...(notificationWork ? [notificationWork] : []), ...(observation ? [observation] : []), ...(canonicalWork ? [canonicalWork] : [])]);
       }
       if (signal.aborted) return;
@@ -256,10 +256,10 @@ export class SharedOursHost implements OursRuntimeHost {
     }
   }
 
-  private async announce(identityName: string, event?: NotificationEvent): Promise<void> {
+  private async announce(agentId: string, event?: NotificationEvent): Promise<void> {
     for (const listener of this.listeners) {
-      try { await listener(identityName, event); } catch (error) {
-        this.log(`cowork SDK notification listener failed for ${identityName}:`, error);
+      try { await listener(agentId, event); } catch (error) {
+        this.log(`cowork SDK notification listener failed for ${agentId}:`, error);
         throw error;
       }
     }

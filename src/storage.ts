@@ -46,6 +46,8 @@ export type CoworkFs = typeof nodeFs;
 
 export interface CoworkStoreOptions {
   fs?: CoworkFs;
+  /** Only a daemon owning the state lock can reuse handles across requests. */
+  archiveLimit?: number;
   /** Test seam for an injected failure after row writes but before COMMIT. */
   beforeRecordCommit?: () => void;
   /** Opt-in diagnostics: room mutex wait and hold spans; absent in normal operation. */
@@ -97,6 +99,13 @@ class RoomQueue {
 
 export interface RoomMutex { runExclusive<T>(work: () => T | Promise<T>): Promise<T> }
 interface LockOwnership { active: boolean; pending: Set<Promise<unknown>>; failures: unknown[] }
+interface OpenArchive {
+  db: Database.Database;
+  guardFd: number;
+  sidecars: string;
+  idle?: NodeJS.Timeout;
+  quarantined?: boolean;
+}
 interface RecordRow { seq: number; payload_json: string; blob_path: string | null }
 
 /**
@@ -111,6 +120,8 @@ export class CoworkStore {
   private readonly fs: CoworkFs;
   private readonly beforeRecordCommit?: () => void;
   private readonly trace?: OperationTrace;
+  private readonly archives = new Map<string, OpenArchive>();
+  private readonly archiveLimit: number;
   private readonly roomMutexes = new Map<string, RoomQueue>();
   private readonly lockOwnership = new AsyncLocalStorage<ReadonlyMap<string, LockOwnership>>();
   private readonly reconciledBlobRooms = new Set<string>();
@@ -141,6 +152,8 @@ export class CoworkStore {
 
   constructor(stateDir: string, options: CoworkStoreOptions = {}) {
     if (!stateDir) throw new CoworkStorageError('state directory is required');
+    this.archiveLimit = options.archiveLimit ?? 0;
+    if (!Number.isSafeInteger(this.archiveLimit) || this.archiveLimit < 0) throw new RangeError('invalid archive limit');
     this.stateDir = stateDir;
     this.fs = options.fs ?? nodeFs;
     this.beforeRecordCommit = options.beforeRecordCommit;
@@ -207,9 +220,7 @@ export class CoworkStore {
       let created = false;
       try {
         this.fs.mkdirSync(roomDir, { mode: DIRECTORY_MODE }); created = true;
-        this.fs.chmodSync(roomDir, DIRECTORY_MODE);
         this.fs.mkdirSync(this.blobsDirectory(room.room_id), { mode: DIRECTORY_MODE });
-        this.fs.chmodSync(this.blobsDirectory(room.room_id), DIRECTORY_MODE);
         this.fsyncDirectory(roomDir); this.fsyncDirectory(this.roomsDirectory());
         this.withDatabase(room.room_id, () => undefined, true);
         this.atomicMetadataWrite(this.metadataPath(room.room_id), room);
@@ -255,7 +266,7 @@ export class CoworkStore {
     return rooms;
   }
 
-  async append(roomId: string, input: AppendRecord): Promise<CommunicationRecord> {
+  async append(roomId: string, input: AppendRecord, options?: { relayAt: () => string }): Promise<CommunicationRecord> {
     const id = this.roomId(roomId);
     const draft = AppendRecordSchema.parse(input);
     if (draft.room_id !== id) throw new CoworkStorageError(`record room_id "${draft.room_id}" does not match room "${id}"`);
@@ -282,16 +293,20 @@ export class CoworkStore {
             const record = { ...draft, seq: next, record_id: `${id}:${next}` } as CommunicationRecord;
             const stored = { ...storedDraft, seq: next, record_id: record.record_id };
             const values = this.indexValues(record);
-            db.prepare(`INSERT INTO records
+            const insertRecord = db.prepare(`INSERT INTO records
               (seq, record_id, kind, at, payload_json, blob_path, message_id, file_id, intent_record_id,
                recipient_identity, source_msg_id, source_file_id, category, briefing_role, briefing_version, membership_epoch)
               VALUES (@seq,@record_id,@kind,@at,@payload_json,@blob_path,@message_id,@file_id,@intent_record_id,
-               @recipient_identity,@source_msg_id,@source_file_id,@category,@briefing_role,@briefing_version,@membership_epoch)`)
-              .run({ ...values, payload_json: JSON.stringify(stored), blob_path: blob?.path ?? null });
+               @recipient_identity,@source_msg_id,@source_file_id,@category,@briefing_role,@briefing_version,@membership_epoch)`);
+            insertRecord.run({ ...values, payload_json: JSON.stringify(stored), blob_path: blob?.path ?? null });
             if (record.kind === 'message' || record.kind === 'file') {
               const insert = db.prepare(`INSERT INTO record_recipients
                 (record_seq, recipient_identity, category, briefing_role, briefing_version)
                 VALUES (?, ?, ?, ?, ?)`);
+              // The pump cannot acknowledge a new SDK message until the full
+              // fan-out is durable. Commit the same archive rows in one FULL
+              // transaction. Other producers and recovery retain the work queue.
+              const immediate = record.kind === 'message' && options?.relayAt;
               const enqueue = db.prepare('INSERT INTO relay_intent_work(record_seq, recipient_identity) VALUES (?, ?)');
               for (const recipient of record.recipient_identities) {
                 insert.run(
@@ -301,7 +316,10 @@ export class CoworkStore {
                   record.kind === 'message' ? record.briefing_role ?? null : null,
                   record.kind === 'message' ? record.briefing_version ?? 1 : null,
                 );
-                enqueue.run(record.seq, recipient);
+                if (!immediate) enqueue.run(record.seq, recipient);
+              }
+              if (record.kind === 'message' && immediate) {
+                this.insertMessageIntents(db, insertRecord, record, immediate);
               }
             } else if (record.kind === 'relay_intent') {
               const sourceColumn = record.message_id === undefined ? 'file_id' : 'message_id';
@@ -472,6 +490,7 @@ export class CoworkStore {
         'SELECT COUNT(*) AS count FROM records',
       ).get() as { count: number }).count);
       if (recordCount !== 0) throw new CoworkStorageError(`room "${id}" provisioning sentinel has archive records`);
+      this.releaseArchive(id);
       const expected = new Set(['archive.sqlite3','archive.sqlite3-wal','archive.sqlite3-shm','blobs','room.json']);
       const unexpected = this.fs.readdirSync(roomDir).filter((name) => !expected.has(name));
       if (unexpected.length !== 0) {
@@ -496,6 +515,7 @@ export class CoworkStore {
       const roomDir = this.roomDirectory(id);
       if (!this.lstatIfPresent(roomDir)) { this.fsyncDirectory(this.roomsDirectory()); return; }
       this.ensurePrivateDirectory(roomDir, false, `room "${id}" directory`);
+      this.releaseArchive(id);
       const metadata = this.metadataPath(id);
       const metadataPresent = this.lstatIfPresent(metadata) !== undefined;
       const archivePresent = this.lstatIfPresent(this.archivePath(id)) !== undefined;
@@ -526,21 +546,115 @@ export class CoworkStore {
     });
   }
 
+  // Keep the original descriptor for the whole SQLite lifetime. Closing a second
+  // descriptor for the database can release process-wide POSIX locks.
+  private checkArchive(roomId: string, archive: OpenArchive): void {
+    this.assertRoomDirectory(roomId);
+    const path = this.archivePath(roomId);
+    this.validateOpenPath(archive.guardFd, path, 'room archive database', 'file', true);
+    if (this.sidecarIdentity(path) !== archive.sidecars) throw new CoworkStorageError('SQLite sidecar changed');
+  }
+
+  private sidecarIdentity(path: string): string {
+    return ['-wal', '-shm'].map(suffix => {
+      const file = path + suffix;
+      const stat = this.fs.lstatSync(file);
+      if (!stat.isFile() || stat.nlink !== 1) throw new CoworkStorageError('SQLite sidecar is not a safe regular file');
+      return `${stat.dev}:${stat.ino}`;
+    }).join('/');
+  }
+
+  private releaseArchive(roomId: string): void {
+    const archive = this.archives.get(roomId);
+    if (!archive) return;
+    clearTimeout(archive.idle);
+    try {
+      this.checkArchive(roomId, archive);
+      archive.db.close();
+    } catch (error) {
+      // Closing SQLite against a substituted path could unlink another WAL.
+      // Keep the guard and count it towards the limit, but skip it on eviction.
+      archive.quarantined = true;
+      throw error;
+    }
+    this.archives.delete(roomId);
+    this.fs.closeSync(archive.guardFd);
+    this.checkSqliteFiles(this.archivePath(roomId));
+  }
+
+  private reserveArchive(): boolean {
+    if (!this.archiveLimit) return false;
+    for (const [id, archive] of this.archives) {
+      if (this.archives.size < this.archiveLimit) return true;
+      if (archive.quarantined) continue;
+      try { this.releaseArchive(id); }
+      catch (error) { process.emitWarning(this.wrap('Failed to evict room archive', error)); }
+    }
+    // Fall back to the short-lived CLI connection if all slots are unsafe.
+    return this.archives.size < this.archiveLimit;
+  }
+
+  private useArchive<T>(roomId: string, archive: OpenArchive, work: (db: Database.Database) => T): T {
+    this.checkArchive(roomId, archive);
+    archive.quarantined = false;
+    clearTimeout(archive.idle);
+    try {
+      const version = archive.db.pragma('user_version', { simple: true });
+      if (version !== SQLITE_SCHEMA_VERSION) throw new CoworkStorageError(`unsupported room archive schema version ${version}`);
+      const result = work(archive.db);
+      if (archive.db.inTransaction) throw new CoworkStorageError('unfinished room archive transaction');
+      this.checkArchive(roomId, archive);
+      this.archives.delete(roomId);
+      this.archives.set(roomId, archive);
+      // Database operations are synchronous. There is no open transaction
+      // while a room awaits a network response or while the timer can run.
+      archive.idle = setTimeout(() => {
+        try { this.releaseArchive(roomId); }
+        catch (error) { process.emitWarning(this.wrap('Failed to release idle room archive', error)); }
+      }, 30_000).unref();
+      return result;
+    } catch (error) {
+      try { this.releaseArchive(roomId); }
+      catch (releaseError) {
+        const primary = this.wrap(`failed to access room "${roomId}" SQLite archive`, error);
+        const cleanup = this.wrap('failed to close archive', releaseError);
+        throw new CoworkStorageError(`${primary.message}, ${cleanup.message}`, {
+          cause: new AggregateError([error, releaseError]),
+        });
+      }
+      throw this.wrap(`failed to access room "${roomId}" SQLite archive`, error);
+    }
+  }
+
+  closeArchives(): void {
+    const errors: unknown[] = [];
+    for (const id of this.archives.keys()) {
+      try { this.releaseArchive(id); } catch (error) { errors.push(error); }
+    }
+    if (errors.length) throw new AggregateError(errors, 'Failed to close room archives');
+  }
+
   private withDatabase<T>(roomId: string, work: (db: Database.Database) => T, create = false): T {
     const path = this.archivePath(roomId);
-    let guardFd: number | undefined;
-    if (!create) {
-      this.assertRegularFile(path, 'room archive database');
-      guardFd = this.fs.openSync(path, nodeFs.constants.O_RDONLY | NO_FOLLOW);
-      this.validateOpenPath(guardFd, path, 'room archive database', 'file', true);
+    const cached = this.archives.get(roomId);
+    if (cached) {
+      if (create) throw new CoworkStorageError('room archive already open');
+      return this.useArchive(roomId, cached, work);
     }
+    const cache = !create && this.reserveArchive();
+    let guardFd: number | undefined;
     let db: Database.Database | undefined;
     try {
-      this.secureSqliteFiles(path);
-      db = new Database(path, { fileMustExist: !create });
+      if (!create) {
+        this.assertRegularFile(path, 'room archive database');
+        guardFd = this.fs.openSync(path, nodeFs.constants.O_RDONLY | NO_FOLLOW);
+        this.validateOpenPath(guardFd, path, 'room archive database', 'file', true);
+      }
+      this.checkSqliteFiles(path);
+      if (create) this.fs.closeSync(this.fs.openSync(path, nodeFs.constants.O_CREAT | nodeFs.constants.O_EXCL | nodeFs.constants.O_WRONLY | NO_FOLLOW, FILE_MODE));
+      db = new Database(path, { fileMustExist: true });
       const activeDb = db;
       if (guardFd !== undefined) this.validateOpenPath(guardFd, path, 'room archive database', 'file', true);
-      this.fs.chmodSync(path, FILE_MODE);
       const existingVersion = create
         ? undefined
         : activeDb.pragma('user_version', { simple: true }) as number;
@@ -597,15 +711,42 @@ export class CoworkStore {
           this.reconciledBlobRooms.add(roomId);
         }
       }
-      this.secureSqliteFiles(path);
+      this.checkSqliteFiles(path);
+      if (cache && guardFd !== undefined) {
+        const archive = { db: activeDb, guardFd, sidecars: this.sidecarIdentity(path) };
+        this.checkArchive(roomId, archive);
+        this.archives.set(roomId, archive);
+        db = undefined;
+        guardFd = undefined;
+        return this.useArchive(roomId, archive, work);
+      }
       const result = work(activeDb);
-      this.secureSqliteFiles(path);
+      this.checkSqliteFiles(path);
       return result;
     } catch (error) { throw this.wrap(`failed to access room "${roomId}" SQLite archive`, error); }
     finally {
       try { db?.close(); } catch { /* preceding outcome wins */ }
       if (guardFd !== undefined) try { this.fs.closeSync(guardFd); } catch { /* preceding outcome wins */ }
-      this.secureSqliteFiles(path);
+      if (db || guardFd !== undefined) this.checkSqliteFiles(path);
+    }
+  }
+
+  private insertMessageIntents(
+    db: Database.Database, insertRecord: Database.Statement,
+    record: Extract<CommunicationRecord, { kind: 'message' }>, now: () => string,
+  ): void {
+    const id = record.room_id;
+    const recipients = db.prepare(
+      'SELECT recipient_identity FROM record_recipients WHERE record_seq = ? ORDER BY recipient_identity',
+    ).all(record.seq) as Array<{ recipient_identity: string }>;
+    let seq = record.seq;
+    for (const { recipient_identity } of recipients) {
+      seq++;
+      const intent = CommunicationRecordSchema.parse({
+        version: 1, kind: 'relay_intent', room_id: id, at: now(),
+        seq, record_id: `${id}:${seq}`, message_id: record.message_id, recipient_identity,
+      });
+      insertRecord.run({ ...this.indexValues(intent), payload_json: JSON.stringify(intent), blob_path: null });
     }
   }
 
@@ -668,7 +809,6 @@ export class CoworkStore {
       fd = this.fs.openSync(temp, nodeFs.constants.O_CREAT | nodeFs.constants.O_EXCL | nodeFs.constants.O_WRONLY | NO_FOLLOW, FILE_MODE);
       this.writeAll(fd, bytes); this.fs.fsyncSync(fd); this.fs.closeSync(fd); fd = undefined;
       this.fs.renameSync(temp, final); this.fsyncDirectory(directory);
-      this.fs.chmodSync(final, FILE_MODE);
       return { path: join('blobs', digest), created: true };
     } finally {
       if (fd !== undefined) try { this.fs.closeSync(fd); } catch {}
@@ -706,7 +846,6 @@ export class CoworkStore {
       }
       if (!/^[0-9a-f]{64}$/.test(entry.name)) throw new CoworkStorageError(`unexpected room blob residue: ${entry.name}`);
       this.assertRegularFile(path, referenced.has(entry.name) ? 'room file blob' : 'unreferenced room file blob');
-      this.fs.chmodSync(path, FILE_MODE);
       if (referenced.has(entry.name)) continue;
       this.fs.unlinkSync(path);
       changed = true;
@@ -714,11 +853,10 @@ export class CoworkStore {
     if (changed) this.fsyncDirectory(directory);
   }
 
-  private secureSqliteFiles(path: string): void {
+  private checkSqliteFiles(path: string): void {
     for (const candidate of [path, `${path}-wal`, `${path}-shm`]) {
       if (!this.lstatIfPresent(candidate)) continue;
       this.assertRegularFile(candidate, `SQLite file ${basename(candidate)}`);
-      this.fs.chmodSync(candidate, FILE_MODE);
     }
   }
 
@@ -794,12 +932,11 @@ export class CoworkStore {
     let stat = this.lstatIfPresent(path);
     if (!stat) { if (!create) throw new CoworkStorageError(`${label} does not exist`); this.createPrivateDirectoryTree(path, label); stat = this.fs.lstatSync(path); }
     if (stat.isSymbolicLink() || !stat.isDirectory()) throw new CoworkStorageError(`${label} is not a private directory`);
-    this.fs.chmodSync(path, DIRECTORY_MODE);
   }
   private createPrivateDirectoryTree(path: string, label: string): void {
     const missing: string[] = []; let cursor = path;
     for (;;) { const stat = this.lstatIfPresent(cursor); if (stat) { if (stat.isSymbolicLink() || !stat.isDirectory()) throw new CoworkStorageError(`${label} parent is unsafe`); break; } missing.push(cursor); const parent = dirname(cursor); if (parent === cursor) throw new CoworkStorageError(`cannot find existing parent for ${label}`); cursor = parent; }
-    for (const directory of missing.reverse()) { this.fs.mkdirSync(directory, { mode: DIRECTORY_MODE }); this.fs.chmodSync(directory, DIRECTORY_MODE); this.fsyncDirectory(directory); this.fsyncDirectory(dirname(directory)); }
+    for (const directory of missing.reverse()) { this.fs.mkdirSync(directory, { mode: DIRECTORY_MODE }); this.fsyncDirectory(directory); this.fsyncDirectory(dirname(directory)); }
   }
   private rejectSymlink(path: string, label: string): void { if (this.fs.lstatSync(path).isSymbolicLink()) throw new CoworkStorageError(`${label} must not be a symbolic link (symlink)`); }
   private assertRegularFile(path: string, label: string): void { this.rejectSymlink(path, label); const stat = this.fs.lstatSync(path); if (!stat.isFile() || stat.nlink !== 1) throw new CoworkStorageError(`${label} is not a safe regular file`); }

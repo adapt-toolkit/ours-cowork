@@ -1,3 +1,4 @@
+import { roomAddress, senderAddress } from './ours-address.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 
@@ -6,7 +7,6 @@ import type { CommandContext, JsonValue } from '@ours.network/sdk';
 
 import {
   AcceptExternalInviteInputSchema,
-  ContainerIdSchema,
   roomIdentityName,
   CreateRoomInputSchema,
   DEFAULT_ROLE,
@@ -43,6 +43,7 @@ import {
   type RuntimeRoleCommandGrant,
   type Seat,
 } from './contracts.ts';
+import { IdentityAddressSchema } from './address-schema.ts';
 import { ContactAlreadyAbsentError, unpackInvite, type RoomPacket } from './packets.ts';
 import type { ArchiveReadOptions, CoworkStore, RoomMutex } from './storage.ts';
 import type { OperationTrace } from './diagnostics.ts';
@@ -84,8 +85,8 @@ function byteBoundedHistoryPage<T>(records: T[]): T[] {
   return page;
 }
 
-function isExactMissingContact(error: unknown, contactCid: string): boolean {
-  return error instanceof ContactAlreadyAbsentError && error.contactCid === contactCid;
+function isExactMissingContact(error: unknown, contactAddress: string): boolean {
+  return error instanceof ContactAlreadyAbsentError && error.contactAddress === contactAddress;
 }
 
 const CreateInviteInputSchema = z.object({
@@ -129,7 +130,7 @@ export interface RoomPacketRegistry {
   get(roomId: string): RoomPacket | undefined;
   preflightCreate(roomId: string, identityName: string): Promise<void>;
   create(roomId: string, identityName?: string, bio?: string): Promise<RoomPacket>;
-  restore?(roomId: string, expectedCid: string, identityName?: string, bio?: string): Promise<RoomPacket>;
+  restore?(roomId: string, expectedAddress: string, identityName?: string, bio?: string): Promise<RoomPacket>;
   rebind?(roomId: string): Promise<{ name: string; cid: string; status: 'rebound' }>;
   destroy(roomId: string): Promise<string[]>;
 }
@@ -238,6 +239,7 @@ export class RoomService {
         // valid, explicitly provisional value lets startup resume this exact
         // two-resource boundary without claiming a packet CID yet.
         identity_cid: '',
+        identity_agent_id: '',
         mission: { goal: settings.goal, briefing: settings.briefing, briefing_version: 1 },
         role_briefings: {},
         rest_roles: [],
@@ -276,7 +278,7 @@ export class RoomService {
       }
       this.provisioningCheckpoint('metadata');
       const { status: _packetPending, ...created } = provisional;
-      const room = await this.store.save(RoomSchema.parse({ ...created, identity_cid: packet.cid }));
+      const room = await this.store.save(RoomSchema.parse({ ...created, identity_cid: packet.cid, identity_agent_id: packet.agentId }));
       await this.registerRuntimeCommands(roomId, packet);
       return room;
     }));
@@ -302,6 +304,7 @@ export class RoomService {
     room_id: string;
     identity_name: string;
     identity_cid: string;
+    identity_agent_id: string;
     status: 'rebound';
     fanout: 'resumed';
   }> {
@@ -322,6 +325,7 @@ export class RoomService {
       room_id: id,
       identity_name: room.identity_name,
       identity_cid: room.identity_cid,
+      identity_agent_id: room.identity_agent_id,
       status: 'rebound',
       fanout: 'resumed',
     };
@@ -341,9 +345,9 @@ export class RoomService {
     }
     let packet = this.packets.get(id);
     if (packet) {
-      if (!packetPending && packet.cid !== room.identity_cid) {
+      if (!packetPending && packet.address !== roomAddress(room)) {
         throw new RoomServiceError(
-          `restored room packet CID mismatch for "${id}": expected "${room.identity_cid}", found "${packet.cid}"`,
+          `restored room packet address mismatch for "${id}": expected "${roomAddress(room)}", found "${packet.address}"`,
         );
       }
     } else if (packetPending) {
@@ -352,32 +356,32 @@ export class RoomService {
       } catch (createFailure) {
         throw new RoomServiceError(
           `failed to recover unproven packet-pending room identity "${room.identity_name}"; ` +
-          'cowork will not adopt an existing identity without a durably recorded CID',
+          'cowork will not adopt an existing identity without a durably recorded address',
           { cause: createFailure },
         );
       }
     } else {
       if (!this.packets.restore) {
-        throw new RoomServiceError(`room packet "${id}" with established CID must be restored, not created`);
+        throw new RoomServiceError(`room packet "${id}" with an established address must be restored, not created`);
       }
       try {
-        packet = await this.packets.restore(id, room.identity_cid, room.identity_name);
+        packet = await this.packets.restore(id, roomAddress(room), room.identity_name);
       } catch (error) {
         throw new RoomServiceError(
           `failed to restore established room packet "${id}": ${error instanceof Error ? error.message : String(error)}`,
           { cause: error },
         );
       }
-      if (packet.cid !== room.identity_cid) {
+      if (packet.address !== roomAddress(room)) {
         throw new RoomServiceError(
-          `restored room packet CID mismatch for "${id}": expected "${room.identity_cid}", found "${packet.cid}"`,
+          `restored room packet address mismatch for "${id}": expected "${roomAddress(room)}", found "${packet.address}"`,
         );
       }
     }
     if (packetPending) {
       this.provisioningCheckpoint('metadata');
       const { status: _packetPending, ...established } = room;
-      room = await this.store.save(RoomSchema.parse({ ...established, identity_cid: packet.cid }));
+      room = await this.store.save(RoomSchema.parse({ ...established, identity_cid: packet.cid, identity_agent_id: packet.agentId }));
     }
     await this.registerRuntimeCommands(id, packet);
     return room;
@@ -420,9 +424,9 @@ export class RoomService {
       return { ok: false, error: 'room_unavailable' };
     }
     const creator = room.seats.find((seat) =>
-      seat.state === 'active' && seat.identity === context.sender_cid);
+      seat.state === 'active' && seat.identity === senderAddress(context));
     if (creator === undefined
-      || !this.hasRuntimeCommandGrant(room, context.sender_cid, 'start_thread')) {
+      || !this.hasRuntimeCommandGrant(room, senderAddress(context), 'start_thread')) {
       return { ok: false, error: 'unauthorized' };
     }
     const parsed = StartThreadInputSchema.safeParse(input);
@@ -432,7 +436,7 @@ export class RoomService {
     const prior = rows.filter((row): row is MessageRecord =>
       row.kind === 'message'
       && row.thread_root !== undefined
-      && row.author.identity === context.sender_cid
+      && row.author.identity === senderAddress(context)
       && row.thread_root.idempotency_key === request.idempotency_key);
     if (prior.length > 1) throw new Error('duplicate thread roots for creator idempotency key');
     if (prior.length === 1) {
@@ -448,7 +452,7 @@ export class RoomService {
 
     let members;
     try {
-      members = selectThreadMembers(room, context.sender_cid, request);
+      members = selectThreadMembers(room, senderAddress(context), request);
     } catch (error) {
       if (error instanceof ThreadFailure) return { ok: false, error: error.code };
       throw error;
@@ -523,8 +527,8 @@ export class RoomService {
       || Object.hasOwn(input, 'room_id')) return { ok: false, error: 'invalid_request' };
     const room = await this.store.load(roomId);
     if (room.state !== 'active') return { ok: false, error: 'room_unavailable' };
-    if (!room.seats.some((seat) => seat.state === 'active' && seat.identity === context.sender_cid)
-      || !this.hasRuntimeCommandGrant(room, context.sender_cid, name)) {
+    if (!room.seats.some((seat) => seat.state === 'active' && seat.identity === senderAddress(context))
+      || !this.hasRuntimeCommandGrant(room, senderAddress(context), name)) {
       return { ok: false, error: 'unauthorized' };
     }
     if (name === 'room.close' || name === 'room.delete') {
@@ -537,7 +541,7 @@ export class RoomService {
           }
         } else {
           await this.store.save(RoomSchema.parse({ ...room, lifecycle_request: {
-            request_id: context.request_wire_id, command: name, caller_cid: context.sender_cid,
+            request_id: context.request_wire_id, command: name, caller_cid: senderAddress(context),
             accepted_at: this.now(), state: 'pending',
           } }));
         }
@@ -554,7 +558,7 @@ export class RoomService {
             const request = ParticipantHistoryPageSchema.extend({ view: z.literal('participant').optional() }).safeParse(input);
             if (!request.success) return { ok: false, error: 'invalid_request' };
             const { view: _view, ...page } = request.data;
-            return { ok: true, result: JSON.parse(JSON.stringify(await this.participantHistory(roomId, context.sender_cid, page))) as JsonValue };
+            return { ok: true, result: JSON.parse(JSON.stringify(await this.participantHistory(roomId, senderAddress(context), page))) as JsonValue };
           }
           if (name === 'room.show' || name === 'room.participants') {
             z.object({}).strict().parse(input);
@@ -590,8 +594,8 @@ export class RoomService {
     const room = await this.store.load(roomId);
     if (room.state !== 'active' || room.lifecycle_request?.state === 'pending') return { ok: false, error: 'room_unavailable' };
     const caller = room.seats.find((seat) =>
-      seat.state === 'active' && seat.identity === context.sender_cid);
-    if (!caller || !this.hasRuntimeCommandGrant(room, context.sender_cid, 'list-members')) {
+      seat.state === 'active' && seat.identity === senderAddress(context));
+    if (!caller || !this.hasRuntimeCommandGrant(room, senderAddress(context), 'list-members')) {
       return { ok: false, error: 'unauthorized' };
     }
     return {
@@ -617,8 +621,8 @@ export class RoomService {
     const room = await this.store.load(roomId);
     if (room.state !== 'active' || room.lifecycle_request?.state === 'pending') return { ok: false, error: 'room_unavailable' };
     const caller = room.seats.find((seat) =>
-      seat.state === 'active' && seat.identity === context.sender_cid);
-    if (!caller || !this.hasRuntimeCommandGrant(room, context.sender_cid, 'remove-member')) {
+      seat.state === 'active' && seat.identity === senderAddress(context));
+    if (!caller || !this.hasRuntimeCommandGrant(room, senderAddress(context), 'remove-member')) {
       return { ok: false, error: 'unauthorized' };
     }
     const target = room.seats.find((seat) =>
@@ -640,7 +644,7 @@ export class RoomService {
       };
     }
     if (target.state !== 'active') return { ok: false, error: 'member_not_found' };
-    if (target.identity === context.sender_cid) {
+    if (target.identity === senderAddress(context)) {
       return { ok: false, error: 'cannot_remove_self' };
     }
     const receipt = await this.beginRemovalUnlocked(room, target, !room.quiet_membership);
@@ -748,6 +752,47 @@ export class RoomService {
     });
   }
 
+  /** The management caller admits a live identity on the same local Principal. */
+  async admitLocal(roomId: string, input: unknown): Promise<{
+    room_id: string; participant_id: string; state: 'active'; role: string; identity: string;
+  }> {
+    const id = LowerCrockfordUlidSchema.parse(roomId);
+    const request = z.object({ identity: IdentityAddressSchema, role: RoleSchema }).strict().parse(input);
+    const receipt = await this.lock(id, async () => {
+      const room = await this.store.load(id);
+      this.assertMutable(room, 'admit a local participant to');
+      const packet = this.packet(id);
+      const local = (await packet.listLocalPeers()).find((peer) => peer.address === request.identity);
+      if (!local) throw new RoomServiceError('identity is absent from the room’s local Principal');
+      const existing = room.seats.find((seat) => seat.identity === request.identity && seat.state !== 'removed');
+      if (existing && (!isLocalSeat(existing) || existing.role !== request.role || existing.state !== 'active')) {
+        throw new RoomServiceError('identity already has a seat with different admission or role');
+      }
+      const participantId = existing?.participant_id ?? LowerCrockfordUlidSchema.parse(generateUlid());
+      const seat: Seat = existing ?? {
+        identity: local.address,
+        display_name: local.name,
+        ...principalNameOf(local.principal_name),
+        role: request.role,
+        invite_id: `local:${participantId}`,
+        accepted_at: this.now(),
+        participant_id: participantId,
+        state: 'active',
+        ...(room.anonymous ? { alias: mintAlias(room.seats, request.role) } : {}),
+      };
+      const next = existing ? room : RoomSchema.parse({
+        ...room, seats: [...room.seats, seat], membership_epoch: room.membership_epoch + 1,
+      });
+      const reconciled = await this.reconcileUnlocked(next, packet, [seat]);
+      if (!reconciled.seats.some((candidate) => candidate.participant_id === participantId && candidate.state === 'active')) {
+        throw new RoomServiceError('identity is absent from the room’s local Principal');
+      }
+      return { room_id: id, participant_id: participantId, state: 'active' as const, role: seat.role, identity: seat.identity };
+    });
+    await this.intake.resumePending(id);
+    return receipt;
+  }
+
   /** Redeem an external invite without retaining its secret-bearing bytes. */
   async acceptExternalInvite(roomId: string, input: unknown): Promise<ExternalInviteReceipt> {
     const id = LowerCrockfordUlidSchema.parse(roomId);
@@ -763,7 +808,7 @@ export class RoomService {
       const room = await this.store.load(id);
       this.assertMutable(room, 'accept an external invite for');
       const contactsBeforeRedemption = new Set(
-        this.packet(id).listContacts().map((contact) => contact.container_id),
+        this.packet(id).listContacts().map((contact) => contact.address),
       );
       let added: Awaited<ReturnType<RoomPacket['addContact']>>;
       try {
@@ -771,9 +816,9 @@ export class RoomService {
       } catch {
         throw new RoomServiceError('external invite was rejected');
       }
-      const cid = ContainerIdSchema.parse(added.container_id);
+      const cid = IdentityAddressSchema.parse(added.address);
       if (request.expected_cid !== undefined && cid !== request.expected_cid) {
-        throw new RoomServiceError('external invite inviter CID did not match --expected-cid');
+        throw new RoomServiceError('external invite inviter address did not match --expected-cid');
       }
       if (contactsBeforeRedemption.has(cid)) {
         throw new RoomServiceError('external invite inviter is already a contact; redemption provenance is ambiguous');
@@ -896,7 +941,7 @@ export class RoomService {
   private async beginRemovalUnlocked(room: Room, seat: Seat, notify: boolean): Promise<RemovalReceipt> {
     if (seat.state === 'pending' || isCancelledExternalSeat(seat)) {
       const established = this.packet(room.room_id).listContacts()
-        .some((contact) => contact.container_id === seat.identity);
+        .some((contact) => contact.address === seat.identity);
       let outcome: { status: RelayStatus | 'already_absent'; notified: boolean } | undefined;
       if (established) {
         try {
@@ -956,12 +1001,15 @@ export class RoomService {
       };
     }
     let outcome: { status: RelayStatus | 'already_absent'; notified: boolean };
-    try {
-      outcome = await this.packet(room.room_id).removeContact(seat.identity);
-    } catch (error) {
-      // A missing exact target means the desired contact state already exists.
-      if (!isExactMissingContact(error, seat.identity)) throw error;
+    if (isLocalSeat(seat)) {
       outcome = { status: 'already_absent', notified: false };
+    } else {
+      try {
+        outcome = await this.packet(room.room_id).removeContact(seat.identity);
+      } catch (error) {
+        if (!isExactMissingContact(error, seat.identity)) throw error;
+        outcome = { status: 'already_absent', notified: false };
+      }
     }
     const epoch = room.membership_epoch + 1;
     const seats = room.seats.map((candidate): Seat => candidate.participant_id === seat.participant_id
@@ -1001,7 +1049,7 @@ export class RoomService {
       room_id: room.room_id,
       at: this.now(),
       message_id: LowerCrockfordUlidSchema.parse(this.nextMessageId()),
-      author: { identity: room.identity_cid, display_name: room.identity_name, role: ROOM_ROLE },
+      author: { identity: roomAddress(room), display_name: room.identity_name, role: ROOM_ROLE },
       category: 'membership',
       text: `${label} left the room · epoch ${epoch}`,
       membership: { action: 'remove', alias: label, role: seat.role, epoch },
@@ -1360,8 +1408,8 @@ export class RoomService {
       const room = await this.store.load(roomId);
       const definition = (room.consumer_commands ?? []).find((entry) => entry.name === name);
       if ((room.state !== 'active' || room.lifecycle_request?.state === 'pending') || !definition || this.publishedConsumerRevisions.get(roomId) !== (room.consumer_commands_revision ?? 0)) return undefined;
-      if (!room.seats.some((seat) => seat.state === 'active' && seat.identity === context.sender_cid)
-        || !this.hasRuntimeCommandGrant(room, context.sender_cid, name)) return undefined;
+      if (!room.seats.some((seat) => seat.state === 'active' && seat.identity === senderAddress(context))
+        || !this.hasRuntimeCommandGrant(room, senderAddress(context), name)) return undefined;
       return definition;
     });
     if (!authorized) return { ok: false, error: 'unauthorized' };
@@ -1586,7 +1634,7 @@ export class RoomService {
     const result = await this.lock(id, async () => {
       const room = await this.store.load(id);
       return this.appendChatUnlocked(id, room, {
-        identity: room.identity_cid,
+        identity: roomAddress(room),
         display_name: room.identity_name,
         role: ROOM_ROLE,
       }, request.text);
@@ -1663,7 +1711,7 @@ export class RoomService {
       // No author_alias, in anonymous rooms as in named ones: the alias
       // invariants govern seats, and there is no seat here to substitute.
       return this.appendChatUnlocked(id, room, {
-        identity: room.identity_cid,
+        identity: roomAddress(room),
         display_name: request.role,
         role: request.role,
       }, request.text);
@@ -1711,26 +1759,32 @@ export class RoomService {
     return appended;
   }
 
-  private async reconcileUnlocked(room: Room, packet: RoomPacket): Promise<Room> {
+  private async reconcileUnlocked(room: Room, packet: RoomPacket, localAdmissions: Seat[] = []): Promise<Room> {
     if (room.state === 'closed' || room.state === 'closing') return room;
     // Read under the room mutex, after queued daemon transactions settle. A raw
     // notification is only a hint, and cached contacts may predate a deletion.
     await packet.refreshContacts();
-    const contactsByCid = new Map<string, { displayName: string; inviteId?: string }>();
+    const contactsByCid = new Map<string, { displayName: string; principalName?: string; inviteId?: string }>();
     for (const contact of packet.listContacts()) {
-      if (contactsByCid.has(contact.container_id)) continue;
+      if (contactsByCid.has(contact.address)) continue;
       const authenticatedInvite = contact.accepted_via_invite_id;
-      contactsByCid.set(contact.container_id, {
+      contactsByCid.set(contact.address, {
         displayName: contact.name,
+        principalName: contact.principalName,
         ...(authenticatedInvite === undefined ? {} : { inviteId: authenticatedInvite }),
       });
     }
+    const localAddresses = room.seats.some((seat) => seat.state === 'active' && isLocalSeat(seat))
+      ? new Set((await packet.listLocalPeers()).map((peer) => peer.address))
+      : undefined;
     // Keep the admitted seat as a durable lifecycle record. Absence cannot tell
     // us whether removal was local or remote, and is not an admission failure.
     let epoch = room.membership_epoch;
     const departed = new Set<string>();
     const reconciledSeats = room.seats.map((seat): Seat => {
-      if (seat.state !== 'active' || contactsByCid.has(seat.identity)) return seat;
+      if (seat.state !== 'active') return seat;
+      const available = isLocalSeat(seat) ? localAddresses!.has(seat.identity) : contactsByCid.has(seat.identity);
+      if (available) return seat;
       departed.add(seat.identity);
       return { ...seat, state: 'removed', removed_at: this.now(),
         removed_epoch: ++epoch, removal_reason: 'contact_absent' };
@@ -1764,6 +1818,7 @@ export class RoomService {
         ...base,
         state: 'active',
         display_name: contact.displayName,
+        ...principalNameOf(contact.principalName),
         accepted_at: this.now(),
         ...(room.anonymous ? { alias: _alias! } : {}),
       };
@@ -1791,6 +1846,7 @@ export class RoomService {
       newSeats.push({
         identity: cid,
         display_name: contact.displayName,
+        ...principalNameOf(contact.principalName),
         role: invite.role,
         invite_id: invite.invite_id,
         accepted_at: this.now(),
@@ -1840,7 +1896,7 @@ export class RoomService {
     const requirementsMet = invites
       .filter((invite) => invite.state !== 'revoked')
       .every((invite) => invite.accepted_cids.length >= invite.min_accepts);
-    const admitted = [...activatedPending, ...newSeats];
+    const admitted = [...localAdmissions.filter((seat) => !departed.has(seat.identity)), ...activatedPending, ...newSeats];
     const plannedRolesMet = (next.activation_requirements ?? []).every(requirement =>
       activeSeats(next).filter(seat => seat.role === requirement.role).length >= requirement.count);
     if (next.state === 'provisioning' && activeSeats(next).length > 0 && requirementsMet && plannedRolesMet) {
@@ -2091,7 +2147,7 @@ export class RoomService {
         room_id: room.room_id,
         at: this.now(),
         message_id: LowerCrockfordUlidSchema.parse(this.nextMessageId()),
-        author: { identity: room.identity_cid, display_name: room.identity_name, role: ROOM_ROLE },
+        author: { identity: roomAddress(room), display_name: room.identity_name, role: ROOM_ROLE },
         category: briefing.category,
         ...(briefing.briefing_role === undefined ? {} : { briefing_role: briefing.briefing_role }),
         briefing_version: briefing.briefing_version,
@@ -2163,6 +2219,9 @@ export class RoomService {
   }
 }
 
+/** A seat keeps the member's permanent principal name when it is known. */
+const principalNameOf = (name: string | undefined) => name ? { principal_name: name } : {};
+
 async function isCleanIdentityRefusal(error: unknown): Promise<boolean> {
   const { OursError } = await import('@ours.network/sdk');
   if (!(error instanceof OursError)) return false;
@@ -2203,6 +2262,10 @@ async function queryStore(
   return records.slice(0, options.limit ?? Number.MAX_SAFE_INTEGER);
 }
 
+function isLocalSeat(seat: Seat): boolean {
+  return seat.invite_id === `local:${seat.participant_id}`;
+}
+
 function isCancelledExternalSeat(seat: Seat): boolean {
   return seat.state === 'removed'
     && seat.accepted_at === undefined
@@ -2224,5 +2287,5 @@ function uniqueIdentities(identities: string[]): string[] {
 }
 
 function currentContactIdentities(packet: RoomPacket): Set<string> {
-  return new Set(packet.listContacts().map((contact) => contact.container_id));
+  return new Set(packet.listContacts().map((contact) => contact.address));
 }

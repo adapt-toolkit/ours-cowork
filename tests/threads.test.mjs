@@ -1,3 +1,4 @@
+import { fixtureAddress } from './fixtures/principal.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
@@ -12,7 +13,7 @@ import {
 const ids = ['01jz6y7n8p9q0r1s2t3v4w5xa1', '01jz6y7n8p9q0r1s2t3v4w5xa2'];
 const seats = ids.map((participant_id, index) => ({
   participant_id,
-  identity: (index ? 'B' : 'A').repeat(64),
+  identity: fixtureAddress(index ? 'bob' : 'alice'),
   state: 'active',
 }));
 const room = { seats };
